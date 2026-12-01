@@ -1,8 +1,7 @@
 package cn.blockforge.generated.chunksmithchunksmithgu.gui;
 
 /**
- * 生成形状包含判断（与 ChunkSmith pattern 语义近似的客户端可视化版）。
- * 坐标单位：区块。
+ * 热力图上的生成范围示意，坐标用区块，表单半径用方块。
  */
 public final class PatternMath {
 
@@ -10,13 +9,15 @@ public final class PatternMath {
     }
 
     public static boolean inShape(String shape, int cx, int cz, double scx, double scz, int radius, int radius2) {
-        double dx = cx - scx, dz = cz - scz;
+        double dx = (cx - scx) * 16.0;
+        double dz = (cz - scz) * 16.0;
         double r = radius;
+        if (r <= 0) return false;
         return switch (shape) {
             case "circle" -> dx * dx + dz * dz <= r * r;
             case "diamond" -> Math.abs(dx) + Math.abs(dz) <= r;
             case "triangle" -> Math.abs(dx) * 2 + dz <= r && dz >= -r; // 近似：等腰三角形
-            case "oval" -> {
+            case "ellipse" -> {
                 double ry = radius2 > 0 ? radius2 : r;
                 yield (dx * dx) / (r * r) + (dz * dz) / (ry * ry) <= 1;
             }

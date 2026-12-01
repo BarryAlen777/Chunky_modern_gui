@@ -2,19 +2,21 @@ package cn.blockforge.generated.chunksmithchunksmithgu.net;
 
 import cn.blockforge.generated.chunksmithchunksmithgu.ChunkSmithGuiMod;
 import cn.blockforge.generated.chunksmithchunksmithgu.PanelState;
-import cn.blockforge.generated.chunksmithchunksmithgu.PrereqStatus;
 import net.minecraft.network.FriendlyByteBuf;
+import net.minecraft.network.codec.StreamCodec;
+import net.minecraft.network.protocol.common.custom.CustomPacketPayload;
 import net.minecraft.resources.ResourceKey;
 import net.minecraft.resources.ResourceLocation;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.level.Level;
+import net.minecraft.world.level.dimension.DimensionType;
 import net.minecraft.world.level.storage.LevelResource;
-import net.minecraftforge.eventbus.api.IEventBus;
-import net.minecraftforge.network.NetworkEvent;
-import net.minecraftforge.network.NetworkRegistry;
-import net.minecraftforge.network.PacketDistributor;
-import net.minecraftforge.network.simple.SimpleChannel;
+import net.neoforged.bus.api.IEventBus;
+import net.neoforged.fml.ModList;
+import net.neoforged.neoforge.network.PacketDistributor;
+import net.neoforged.neoforge.network.event.RegisterPayloadHandlersEvent;
+import net.neoforged.neoforge.network.handling.IPayloadContext;
 
 import java.io.IOException;
 import java.io.RandomAccessFile;
@@ -23,7 +25,6 @@ import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
-import java.util.Locale;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
@@ -31,65 +32,70 @@ import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
-import java.util.function.Supplier;
+import java.util.function.Consumer;
 
-/**
- * 面板与服务器之间的两条通道：
- *  Handshake —— 登录时问服务端“有没有前置、什么版本、有哪些世界”；
- *  Heatmap   —— 让服务端扫 region 文件头，回传每个 32x32 区块的 1024bit 位图（体积小、不碰区块对象）。
- *
- * <p>通道按“可选模组”注册：服务端没装本模组时握手会缺席而不是拒绝连接，
- * 客户端单装也能正常进原版/他模服（热力图功能此时不可用）。
- * {@code mods.toml} 里配套设置了 {@code displayTest="IGNORE_ALL_VERSION"}。</p>
- */
+/** 面板的可选网络功能：前置版本和维度列表握手，以及服务端存档热力图。 */
 public final class Net {
+    private static final String PROTOCOL = "1";
+    static final int MIN_HALF = 16;
+    static final int MAX_HALF = 256;
+    private static final int MAX_REGIONS = 17 * 17; // 最大窗口在两个方向各跨 17 张区块区域文件
+    private static final int MAX_DIM_LENGTH = 512;
 
-    public static final ResourceLocation CHANNEL_NAME =
-            new ResourceLocation(ChunkSmithGuiMod.MOD_ID, "panel_net");
-
-    /**
-     * 通道协议号。改过包体结构就必须 +1，否则新旧客户端/服务端会按各自的格式去解析同一串字节
-     * （HandshakeS2C 加过 MAX_WORLDS 截断，HeatmapS2C 先加了 requestId、又加了末尾的 reason 字符串，
-     * 却一直停在 "1"）。协议号不一致时 Forge 直接不建通道，面板会退化成“服务器未安装服务端部分”
-     * 的可读提示，比按错位的字段解析、最后抛异常断线安全得多。
-     * <p>对端没装本模组（原版/他模服）仍然放行：通道是可选功能，不该拦握手。</p>
-     */
-    private static final String PROTOCOL = "2";
-    /** 对端缺席（没装本模组）或版本一致都放行。 */
-    public static final SimpleChannel CHANNEL = NetworkRegistry.newSimpleChannel(
-            CHANNEL_NAME, () -> PROTOCOL,
-            NetworkRegistry.acceptMissingOr(PROTOCOL),
-            NetworkRegistry.acceptMissingOr(PROTOCOL));
+    private static Consumer<HandshakeS2C> clientHandshake = payload -> {};
+    private static Consumer<HeatmapS2C> clientHeatmap = payload -> {};
 
     private Net() {
     }
 
+    private static <T extends CustomPacketPayload> CustomPacketPayload.Type<T> type(String name) {
+        return new CustomPacketPayload.Type<>(ResourceLocation.fromNamespaceAndPath(ChunkSmithGuiMod.MOD_ID, name));
+    }
+
+    public static void setClientHandlers(Consumer<HandshakeS2C> handshake, Consumer<HeatmapS2C> heatmap) {
+        clientHandshake = handshake;
+        clientHeatmap = heatmap;
+    }
+
     public static void register(IEventBus modBus) {
-        int i = 0;
-        CHANNEL.registerMessage(i++, HandshakeC2S.class, HandshakeC2S::encode, HandshakeC2S::decode, Net::handleHandshake);
-        CHANNEL.registerMessage(i++, HandshakeS2C.class, HandshakeS2C::encode, HandshakeS2C::decode, Net::handleHandshakeResp);
-        CHANNEL.registerMessage(i++, HeatmapC2S.class, HeatmapC2S::encode, HeatmapC2S::decode, Net::handleHeatmap);
-        CHANNEL.registerMessage(i++, HeatmapS2C.class, HeatmapS2C::encode, HeatmapS2C::decode, Net::handleHeatmapResp);
+        modBus.addListener(Net::registerPayloads);
+    }
+
+    private static void registerPayloads(RegisterPayloadHandlersEvent event) {
+        var registrar = event.registrar(PROTOCOL).optional();
+        // 21.1 默认在主线程调用处理器；只有磁盘扫描另交后台线程。
+        registrar.playToServer(HandshakeC2S.TYPE, HandshakeC2S.CODEC, Net::handleHandshake);
+        registrar.playToClient(HandshakeS2C.TYPE, HandshakeS2C.CODEC, (m, ctx) -> clientHandshake.accept(m));
+        registrar.playToServer(HeatmapC2S.TYPE, HeatmapC2S.CODEC, Net::handleHeatmap);
+        registrar.playToClient(HeatmapS2C.TYPE, HeatmapS2C.CODEC, (m, ctx) -> clientHeatmap.accept(m));
     }
 
     // ==================== 握手 ====================
 
-    public static final class HandshakeC2S {
-        static void encode(HandshakeC2S m, FriendlyByteBuf b) { }
-        static HandshakeC2S decode(FriendlyByteBuf b) { return new HandshakeC2S(); }
+    public record HandshakeC2S() implements CustomPacketPayload {
+        static final Type<HandshakeC2S> TYPE = Net.type("handshake_request");
+        static final StreamCodec<FriendlyByteBuf, HandshakeC2S> CODEC = StreamCodec.unit(new HandshakeC2S());
+
+        @Override
+        public Type<HandshakeC2S> type() { return TYPE; }
     }
 
     /** 世界列表最多回传条数，编解码两侧一致，不会静默截断错位。 */
     private static final int MAX_WORLDS = 64;
 
-    public static final class HandshakeS2C {
+    public static final class HandshakeS2C implements CustomPacketPayload {
+        static final Type<HandshakeS2C> TYPE = Net.type("handshake_response");
+        static final StreamCodec<FriendlyByteBuf, HandshakeS2C> CODEC = StreamCodec.ofMember(HandshakeS2C::encode, HandshakeS2C::decode);
+
+        @Override
+        public Type<HandshakeS2C> type() { return TYPE; }
         final String prereqId;      // 服务端前置模组 id（null=没有）
         final String prereqVersion; // 版本串
         final List<String> worlds;  // 可选世界/维度列表
 
         HandshakeS2C(String id, String v, List<String> w) {
             prereqId = id; prereqVersion = v;
-            worlds = w.size() > MAX_WORLDS ? new ArrayList<>(w.subList(0, MAX_WORLDS)) : w;
+            worlds = w.stream().filter(dim -> dim.length() <= MAX_DIM_LENGTH).limit(MAX_WORLDS).toList();
         }
 
         static void encode(HandshakeS2C m, FriendlyByteBuf b) {
@@ -100,20 +106,20 @@ public final class Net {
         }
         static HandshakeS2C decode(FriendlyByteBuf b) {
             String id = null, v = null;
-            if (b.readBoolean()) { id = b.readUtf(64); v = b.readUtf(32); }
+            if (b.readBoolean()) { id = b.readUtf(); v = b.readUtf(); }
             int n = b.readVarInt();
             if (n < 0 || n > MAX_WORLDS) throw new IllegalArgumentException("bad world count: " + n);
             List<String> w = new ArrayList<>();
-            for (int i = 0; i < n; i++) w.add(b.readUtf(96));
+            for (int i = 0; i < n; i++) w.add(b.readUtf(MAX_DIM_LENGTH));
             return new HandshakeS2C(id, v, w);
         }
     }
 
-    private static void handleHandshake(HandshakeC2S m, Supplier<NetworkEvent.Context> ctx) {
-        NetworkEvent.Context c = ctx.get();
+    private static void handleHandshake(HandshakeC2S m, IPayloadContext ctx) {
+        if (!(ctx.player() instanceof ServerPlayer sp) || sp.getServer() == null) return;
         String id = null, v = null;
         for (String probe : new String[]{"chunksmith", "chunkysmith", "chunky"}) {
-            var container = net.minecraftforge.fml.ModList.get().getModContainerById(probe);
+            var container = ModList.get().getModContainerById(probe);
             if (container.isPresent()) {
                 id = container.get().getModInfo().getModId();
                 v = container.get().getModInfo().getVersion().toString();
@@ -121,46 +127,20 @@ public final class Net {
             }
         }
         List<String> worlds = new ArrayList<>();
-        ServerPlayer sp = c.getSender();
-        if (sp != null && sp.getServer() != null) {
-            for (ResourceKey<Level> k : sp.getServer().levelKeys()) {
-                worlds.add(k.location().toString());
-            }
+        for (ResourceKey<Level> k : sp.getServer().levelKeys()) {
+            worlds.add(k.location().toString());
         }
-        CHANNEL.reply(new HandshakeS2C(id, v, worlds), c);
-        c.setPacketHandled(true);
-    }
-
-    /** 世界（维度）下拉列表，客户端缓存。 */
-    public static volatile List<String> serverWorlds = null;
-
-    private static void handleHandshakeResp(HandshakeS2C m, Supplier<NetworkEvent.Context> ctx) {
-        NetworkEvent.Context c = ctx.get();
-        c.enqueueWork(() -> {
-            serverWorlds = m.worlds;
-            if (m.prereqId != null) {
-                PrereqStatus.serverVersion = m.prereqVersion;
-                if (PrereqStatus.localModId == null) {
-                    // 服务端有、客户端没有：以服务端信息为准
-                    PrereqStatus.localModId = m.prereqId;
-                    PrereqStatus.localModName = m.prereqId;
-                    PrereqStatus.localVersion = m.prereqVersion;
-                }
-                PrereqStatus.serverRejected = false;
-            } else {
-                PrereqStatus.serverVersion = null;
-                // 服务端明确说没装前置：多人下 prereqOk() 由命令树/本地兜底的
-                // isSingleplayer 分支挡住（见 PrereqStatus.computePrereqOk），
-                // 这里不写本地字段（Net 是双端类，不碰客户端状态）。
-            }
-            PrereqStatus.invalidateOkCache();
-        });
-        c.setPacketHandled(true);
+        ctx.reply(new HandshakeS2C(id, v, worlds));
     }
 
     // ==================== 热力图 ====================
 
-    public static final class HeatmapC2S {
+    public static final class HeatmapC2S implements CustomPacketPayload {
+        static final Type<HeatmapC2S> TYPE = Net.type("heatmap_request");
+        static final StreamCodec<FriendlyByteBuf, HeatmapC2S> CODEC = StreamCodec.ofMember(HeatmapC2S::encode, HeatmapC2S::decode);
+
+        @Override
+        public Type<HeatmapC2S> type() { return TYPE; }
         final int requestId;
         final String dim; final int cx, cz, half;
         HeatmapC2S(int id, String d, int x, int z, int h) { requestId = id; dim = d; cx = x; cz = z; half = h; }
@@ -170,20 +150,25 @@ public final class Net {
         }
         static HeatmapC2S decode(FriendlyByteBuf b) {
             int id = b.readVarInt();
-            String d = b.readUtf(128);
-            if (d.contains("..") || d.contains("/") || d.contains("\\")) {
-                throw new IllegalArgumentException("bad dimension id");   // 拒绝路径穿越
-            }
+            String d = b.readUtf(MAX_DIM_LENGTH);
             int cx = b.readVarInt();
             int cz = b.readVarInt();
             int half = b.readVarInt();
-            if (half < 0 || half > 512) throw new IllegalArgumentException("bad half: " + half);
+            if (half < MIN_HALF || half > MAX_HALF) throw new IllegalArgumentException("bad half: " + half);
+            if (Math.abs((long) cx) > 1_875_000 || Math.abs((long) cz) > 1_875_000) {
+                throw new IllegalArgumentException("heatmap center outside world limits");
+            }
             return new HeatmapC2S(id, d, cx, cz, half);
         }
     }
 
     /** 每个 region（32x32 区块）一张 1024bit 位图，按位存在与否。 */
-    public static final class HeatmapS2C {
+    public static final class HeatmapS2C implements CustomPacketPayload {
+        static final Type<HeatmapS2C> TYPE = Net.type("heatmap_response");
+        static final StreamCodec<FriendlyByteBuf, HeatmapS2C> CODEC = StreamCodec.ofMember(HeatmapS2C::encode, HeatmapS2C::decode);
+
+        @Override
+        public Type<HeatmapS2C> type() { return TYPE; }
         final int requestId;
         final String dim; final int cx, cz, half;
         final int regions;            // 条目数
@@ -207,26 +192,24 @@ public final class Net {
                 b.writeVarInt(m.rx[i]); b.writeVarInt(m.rz[i]);
                 b.writeBytes(m.bits[i]);
             }
-            b.writeUtf(m.reason);   // 追加在末尾：老客户端解析不到这字段也只是忽略
+            b.writeUtf(m.reason, 64);
         }
         static HeatmapS2C decode(FriendlyByteBuf b) {
             int id = b.readVarInt();
-            String d = b.readUtf(128);
+            String d = b.readUtf(MAX_DIM_LENGTH);
             int x = b.readVarInt(), z = b.readVarInt(), h = b.readVarInt();
-            // 条目数必须是 0..65536 的合法值；负数（恶意/损坏包）直接拒绝，
-            // 否则 new int[n] 会抛 NegativeArraySizeException 崩掉客户端网络线程
+            if (h < MIN_HALF || h > MAX_HALF) throw new IllegalArgumentException("bad half: " + h);
             int n = b.readVarInt();
-            if (n < 0 || n > 65536) throw new IllegalArgumentException("bad region count: " + n);
+            if (n < 0 || n > MAX_REGIONS) throw new IllegalArgumentException("bad region count: " + n);
             int[] rx = new int[n], rz = new int[n];
             byte[][] bits = new byte[n][];
             for (int i = 0; i < n; i++) {
-                if (b.readableBytes() < 8) throw new IllegalArgumentException("truncated heatmap payload");
                 rx[i] = b.readVarInt(); rz[i] = b.readVarInt();
                 bits[i] = new byte[128];
                 if (b.readableBytes() < 128) throw new IllegalArgumentException("truncated bitmap");
                 b.readBytes(bits[i]);
             }
-            String reason = b.isReadable() ? b.readUtf(64) : "";
+            String reason = b.readUtf(64);
             return new HeatmapS2C(id, d, x, z, h, rx, rz, bits, reason);
         }
     }
@@ -258,27 +241,25 @@ public final class Net {
                 new int[0], new int[0], new byte[0][], reason);
     }
 
-    private static void handleHeatmap(HeatmapC2S m, Supplier<NetworkEvent.Context> ctx) {
-        NetworkEvent.Context c = ctx.get();
-        ServerPlayer sp = c.getSender();
-        if (sp == null) { c.setPacketHandled(true); return; }
+    private static void handleHeatmap(HeatmapC2S m, IPayloadContext ctx) {
+        if (!(ctx.player() instanceof ServerPlayer sp)) return;
         MinecraftServer server = sp.getServer();
         // 拒绝包：空位图 + 带原因（报告 P2-2），客户端能区分"被拒"和"这个范围真没区块"
 
         // 权限：热力图暴露世界布局，至少要求一级 OP
         if (server == null || !sp.createCommandSourceStack().hasPermission(1)) {
-            CHANNEL.reply(deny(m, "需要服务端权限等级 1 以上"), c); c.setPacketHandled(true); return;
+            ctx.reply(deny(m, "需要服务端权限等级 1 以上")); return;
         }
         // 维度必须真实存在（同时挡住任何路径拼接的尝试）
         ResourceKey<Level> levelKey = resolveLevel(server, m.dim);
         if (levelKey == null) {
-            CHANNEL.reply(deny(m, "维度不存在"), c); c.setPacketHandled(true); return;
+            ctx.reply(deny(m, "维度不存在")); return;
         }
         // 每玩家冷却
         long now = System.currentTimeMillis();
         Long last = HEAT_LAST_REQ.get(sp.getUUID());
         if (last != null && now - last < HEAT_COOLDOWN_MS) {
-            CHANNEL.reply(deny(m, "请求太快，等几秒再试"), c); c.setPacketHandled(true); return;
+            ctx.reply(deny(m, "请求太快，等几秒再试")); return;
         }
         if (HEAT_LAST_REQ.size() > 256) {
             long cutoff = now - HEAT_REQ_EXPIRY_MS;
@@ -291,70 +272,38 @@ public final class Net {
             HEAT_EXECUTOR.execute(() -> {
                 HeatmapS2C reply;
                 try {
-                    ScanResult r = scanRegions(server, dim, m.cx, m.cz, m.half);
+                    ScanResult r = scanRegions(server, levelKey, m.cx, m.cz, m.half);
                     reply = new HeatmapS2C(m.requestId, dim, m.cx, m.cz, m.half, r.rx, r.rz, r.bits);
-                } catch (Throwable t) {
-                    reply = new HeatmapS2C(m.requestId, dim, m.cx, m.cz, m.half,
-                            new int[0], new int[0], new byte[0][], "扫描失败: " + t);
+                } catch (RuntimeException e) {
+                    reply = deny(m, "扫描失败");
                 }
-                // 回包切回服务端主线程发（SimpleChannel 的 reply 上下文不保证跨线程安全）
                 final HeatmapS2C payload = reply;
                 server.execute(() -> {
-                    if (!sp.hasDisconnected()) {
-                        CHANNEL.send(PacketDistributor.PLAYER.with(() -> sp), payload);
-                    }
+                    if (sp.connection.isAcceptingMessages()) PacketDistributor.sendToPlayer(sp, payload);
                 });
             });
         } catch (RejectedExecutionException e) {
             // 队列已满：直接回带原因的拒绝包，避免积压
-            CHANNEL.reply(deny(m, "服务端扫描繁忙，稍后再试"), c);
+            ctx.reply(deny(m, "服务端扫描繁忙，稍后再试"));
         }
-        c.setPacketHandled(true);
     }
 
-    /** 在服务器真实维度里找 dim；找不到返回 null（拒绝任意字符串拼路径）。 */
-    private static ResourceKey<Level> resolveLevel(MinecraftServer server, String dim) {
-        if (dim == null) return null;
-        String want = dim.toLowerCase(Locale.ROOT);
-        for (ResourceKey<Level> k : server.levelKeys()) {
-            if (k.location().toString().toLowerCase(Locale.ROOT).equals(want)) return k;
+    /** 只接受服务器已注册的维度，磁盘路径由 Minecraft 按维度键计算。 */
+    static ResourceKey<Level> resolveLevel(MinecraftServer server, String dim) {
+        ResourceLocation id = dim == null ? null : ResourceLocation.tryParse(dim);
+        if (id == null) return null;
+        for (ResourceKey<Level> key : server.levelKeys()) {
+            if (key.location().equals(id)) return key;
         }
         return null;
-    }
-
-    private static void handleHeatmapResp(HeatmapS2C m, Supplier<NetworkEvent.Context> ctx) {
-        NetworkEvent.Context c = ctx.get();
-        c.enqueueWork(() -> {
-            if (m.requestId != PanelState.heatRequestId) return;
-            // 被拒时给可读原因（报告 P2-2）：之前"权限不足/冷却/维度不存在"和
-            // "这块区域真没区块"都画成空图，用户完全分不清。
-            if (m.reason != null && !m.reason.isEmpty()) {
-                PanelState.log(PanelState.Level.WARN, "热力图请求被服务端拒绝：" + m.reason);
-            }
-            Set<Long> set = new HashSet<>();
-            for (int i = 0; i < m.regions; i++) {
-                byte[] bits = m.bits[i];
-                int bx = m.rx[i] << 5, bz = m.rz[i] << 5;
-                for (int z = 0; z < 32; z++) for (int x = 0; x < 32; x++) {
-                    int idx = x + (z << 5);
-                    if ((bits[idx >> 3] & (1 << (idx & 7))) != 0) {
-                        int wx = bx + x, wz = bz + z;
-                        if (Math.abs(wx - m.cx) <= m.half && Math.abs(wz - m.cz) <= m.half) {
-                            set.add(PanelState.pos(wx, wz));
-                        }
-                    }
-                }
-            }
-            PanelState.heat = new PanelState.HeatData(set, m.dim, m.half, System.currentTimeMillis());
-        });
-        c.setPacketHandled(true);
     }
 
     // ==================== region 扫描实现（服务端/单人共用） ====================
 
     static final class ScanResult {
         final int[] rx; final int[] rz; final byte[][] bits;
-        ScanResult(int n) { rx = new int[n]; rz = new int[n]; bits = new byte[n][]; }
+        ScanResult(int n) { this(new int[n], new int[n], new byte[n][]); }
+        ScanResult(int[] rx, int[] rz, byte[][] bits) { this.rx = rx; this.rz = rz; this.bits = bits; }
         PanelState.HeatData toData(String dim, int cx, int cz, int half) {
             Set<Long> set = new HashSet<>();
             for (int i = 0; i < rx.length; i++) {
@@ -372,34 +321,12 @@ public final class Net {
         }
     }
 
-    /**
-     * 找到维度对应的存档目录，兼容 1.20 的 dimensions/ 路径和旧版回退路径。
-     *
-     * <p>dim 必须是 {@link #resolveLevel} 已经在服务端维度里验证过的字符串，
-     * 这里再兜底拒一次路径穿越字符，防止别处直接调用拼出越界路径。</p>
-     */
-    static Path dimensionRoot(MinecraftServer server, String dim) {
-        Path root = server.getWorldPath(LevelResource.ROOT).normalize();
-        String d = dim == null ? "minecraft:overworld" : dim.toLowerCase(Locale.ROOT);
-        if (d.contains("..") || d.contains("/") || d.contains("\\")) {
-            return root;   // 宁可回主世界，也绝不拼接可疑路径
-        }
-        if (d.equals("minecraft:overworld") || d.endsWith(":overworld")) return root;
-        if (d.equals("minecraft:the_nether") || d.endsWith(":the_nether")) return root.resolve("DIM-1");
-        if (d.equals("minecraft:the_end") || d.endsWith(":the_end")) return root.resolve("DIM1");
-        int colon = d.indexOf(':');
-        String namespace = colon >= 0 ? d.substring(0, colon) : "minecraft";
-        String path = colon >= 0 ? d.substring(colon + 1) : d;
-        Path modern = root.resolve("dimensions").resolve(namespace).resolve(path);
-        if (Files.isDirectory(modern.resolve("region")) || !Files.exists(root.resolve("DIM_" + namespace + "_" + path))) {
-            return modern;
-        }
-        return root.resolve("DIM_" + namespace + "_" + path);
-    }
-
-    static ScanResult scanRegions(MinecraftServer server, String dim, int cx, int cz, int half) {
-        half = Math.max(16, Math.min(half, 256)); // 钳制窗口：±256 区块以内，包体可控
-        Path dir = dimensionRoot(server, dim).resolve("region");
+    static ScanResult scanRegions(MinecraftServer server, ResourceKey<Level> dimension, int cx, int cz, int half) {
+        half = Math.clamp(half, MIN_HALF, MAX_HALF);
+        Path root = server.getWorldPath(LevelResource.ROOT).toAbsolutePath().normalize();
+        Path dimensionRoot = DimensionType.getStorageFolder(dimension, root).normalize();
+        if (!dimensionRoot.startsWith(root)) throw new IllegalArgumentException("dimension path outside save");
+        Path dir = dimensionRoot.resolve("region");
         // 扫描上限兜底：即使窗口很大，也只扫有限个 region 文件
         int r0x = Math.floorDiv(cx - half, 32), r1x = Math.floorDiv(cx + half, 32);
         int r0z = Math.floorDiv(cz - half, 32), r1z = Math.floorDiv(cz + half, 32);

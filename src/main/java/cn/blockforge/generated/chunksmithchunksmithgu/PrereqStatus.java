@@ -2,17 +2,14 @@ package cn.blockforge.generated.chunksmithchunksmithgu;
 
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.multiplayer.ClientPacketListener;
-import net.minecraftforge.api.distmarker.Dist;
-import net.minecraftforge.api.distmarker.OnlyIn;
-import net.minecraftforge.fml.ModList;
-import net.minecraftforge.forgespi.language.IModInfo;
+import net.neoforged.fml.ModList;
+import net.neoforged.neoforgespi.language.IModInfo;
 
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
-import java.util.Optional;
 import java.util.Set;
 
 /**
@@ -37,8 +34,8 @@ public final class PrereqStatus {
     public static volatile boolean commandTreeSynced = false;
     /** 服务端前置主命令名：cs 或 chunky。 */
     public static volatile String rootCommand = "cs";
-    /** 选形状的子命令名：Chunksmith 叫 pattern，原版 Chunky 叫 shape（按命令树自动认）。 */
-    public static volatile String shapeCommand = "pattern";
+    /** 两个前置都用 shape 选形状；pattern 是另一个功能（区块遍历顺序）。 */
+    public static final String SHAPE_COMMAND = "shape";
     /** 命令树里可见的子命令集合（按权限过滤后）。用于发送前的存在性校验。 */
     public static volatile Set<String> visibleSubcommands = Set.of();
     /** 上次扫描/刷新时间，节流用。 */
@@ -51,9 +48,8 @@ public final class PrereqStatus {
     public static volatile boolean serverRejected = false;
 
     /** 生成页会用到的子命令；命令树同步后缺哪个就说明服务端不支持。 */
-    private static final String[] REQUIRED_SUBS = {"world", "start", "radius", "center"};
-    /** 清理页要用的子命令：不需要 start，也不需要 pattern（范围靠 center/radius 表达）。 */
-    private static final String[] REQUIRED_SUBS_TRIM = {"world", "trim", "radius", "center"};
+    private static final String[] REQUIRED_SUBS = {"world", "start", "shape", "radius", "center"};
+    private static final String[] REQUIRED_SUBS_TRIM = {"world", "trim", "shape", "radius", "center", "confirm"};
 
     private PrereqStatus() {
     }
@@ -67,7 +63,7 @@ public final class PrereqStatus {
             ModList list = ModList.get();
             // 优先精确 id
             for (String id : new String[]{"chunksmith", "chunkysmith", "chunky"}) {
-                Optional<? extends net.minecraftforge.fml.ModContainer> c = list.getModContainerById(id);
+                var c = list.getModContainerById(id);
                 if (c.isPresent()) {
                     IModInfo info = c.get().getModInfo();
                     localModId = info.getModId();
@@ -110,12 +106,8 @@ public final class PrereqStatus {
      * 重新探测服务器命令树（1 秒节流）。返回缓存值。
      * 树里出现 cs/chunky 根节点 ⇒ 服务端存在前置；
      * 其子节点里有 start/trim/set ⇒ 当前玩家是管理级（树按权限过滤过）。
-     *
-     * <p>只认客户端连接，所以标 {@code @OnlyIn(Dist.CLIENT)}：专用服务器加载本类时
-     * Forge 会把整个方法删掉，服务端不会因为这里引用 {@code Minecraft} 而报
-     * “invalid dist DEDICATED_SERVER”。</p>
+     * 本类只由客户端入口及界面调用。
      */
-    @OnlyIn(Dist.CLIENT)
     public static synchronized boolean refreshTree() {
         long now = System.currentTimeMillis();
         if (now - lastTreeScanMs < 1000) return commandTreeSeen;
@@ -148,9 +140,6 @@ public final class PrereqStatus {
                 Set<String> subs = new HashSet<>();
                 for (var child : cs.getChildren()) subs.add(child.getName());
                 visibleSubcommands = subs;
-                // 形状子命令在 Chunksmith 里叫 pattern、在 Chunky 里叫 shape，按实际命令树认
-                if (subs.contains("pattern")) shapeCommand = "pattern";
-                else if (subs.contains("shape")) shapeCommand = "shape";
                 // 管理类子命令可见 ⇒ 至少 OP
                 perm = (subs.contains("start") || subs.contains("trim")) ? Perm.OPERATOR : Perm.READONLY;
                 serverRejected = false;
@@ -165,7 +154,6 @@ public final class PrereqStatus {
     }
 
     /** 面板可用的“前置是否到位”总判定。客户端专属。 */
-    @OnlyIn(Dist.CLIENT)
     public static boolean prereqOk() {
         // 结果缓存 250ms（报告 P2-10）：面板开着时每帧都要问一次，别每次都去 synchronized 探树
         long now = System.currentTimeMillis();
@@ -179,7 +167,6 @@ public final class PrereqStatus {
     private static long lastOkMs = 0;
     private static volatile boolean cachedOk = false;
 
-    @OnlyIn(Dist.CLIENT)
     private static boolean computePrereqOk() {
         refreshTree();
         if (serverRejected) return false;
@@ -206,7 +193,6 @@ public final class PrereqStatus {
      * 树里能看到 start/trim 就说明能用。单人且树还没同步时，直接问本城内服
      * 这个玩家的 OP 等级（≥2 算管理），不再用“命令方块是否启用”冒充权限判定。</p>
      */
-    @OnlyIn(Dist.CLIENT)
     public static boolean isOperator() {
         refreshTree();
         if (perm == Perm.OPERATOR) return true;
@@ -222,23 +208,15 @@ public final class PrereqStatus {
     }
 
     /** 命令树里确认缺失的子命令（返回可读的中文提示；无问题返回 null）。客户端专属。 */
-    @OnlyIn(Dist.CLIENT)
     public static String missingSubcommands() {
-        return missingSubcommands(REQUIRED_SUBS, true);
+        return missingSubcommands(REQUIRED_SUBS);
     }
 
-    /**
-     * 清理（trim）要用的那份检查：需要 world / trim / radius / center，
-     * <b>不需要 start</b>，也不需要 pattern——以前两处共用同一份全局清单
-     * {world, start, radius, center}，服务端哪怕只是 start 没暴露，清理页也会
-     * 拿“缺少 /cs start”把人拦下来。
-     */
-    @OnlyIn(Dist.CLIENT)
     public static String missingSubcommandsForTrim() {
-        return missingSubcommands(REQUIRED_SUBS_TRIM, false);
+        return missingSubcommands(REQUIRED_SUBS_TRIM);
     }
 
-    private static String missingSubcommands(String[] required, boolean needShape) {
+    private static String missingSubcommands(String[] required) {
         if (!commandTreeSeen) return null;   // 树没同步时不下结论，交给服务端兜底
         Set<String> subs = visibleSubcommands;
         if (subs.isEmpty()) return null;
@@ -246,11 +224,19 @@ public final class PrereqStatus {
         for (String s : required) {
             if (!subs.contains(s)) missing.add("/" + rootCommand + " " + s);
         }
-        if (needShape && missing.isEmpty()
-                && !subs.contains(shapeCommand) && !subs.contains("pattern") && !subs.contains("shape")) {
-            missing.add("/" + rootCommand + " " + shapeCommand);
-        }
         return missing.isEmpty() ? null : String.join("、", missing);
+    }
+
+    public static void resetConnection() {
+        serverVersion = null;
+        serverRejected = false;
+        commandTreeSeen = false;
+        commandTreeSynced = false;
+        visibleSubcommands = Set.of();
+        rootCommand = "cs";
+        perm = Perm.UNKNOWN;
+        lastTreeScanMs = 0;
+        invalidateOkCache();
     }
 
     /** 版本匹配检查：本地版本 vs 服务器握手回报版本，主版本号一致算匹配。 */

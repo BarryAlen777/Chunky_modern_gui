@@ -86,8 +86,10 @@ public final class Lang {
             中心模式|Center mode
             中心坐标 X / Z（指定坐标时生效）|Center X / Z (used with custom coords)
             中心坐标 X / Z（选“指定坐标”时生效）|Center X / Z (used with custom coords)
-            主半径 / 第二半径（区块，星形必填、椭圆选填）|Main / second radius (chunks; star requires it, oval optional)
-            保留半径 / 第二半径（区块，星形必填、椭圆选填）|Keep / second radius (chunks; star requires it, oval optional)
+            主半径 / 第二半径（方块，椭圆可填第二半径）|Radius in blocks (second radius for ellipses)
+            保留半径 / 第二半径（方块，椭圆可填第二半径）|Keep radius in blocks (second radius for ellipses)
+            请到任务页确认清理|Confirm the trim on the Tasks tab
+            先核对服务端提示里的清理范围|Check the trim area in the server message first
             忽略前置检测|Ignore prerequisite check
             运行粒子|Particles
             高级：跳过安全预检|Advanced: skip safety checks
@@ -114,7 +116,8 @@ public final class Lang {
             命令预览是空的|Command preview is empty
             服务端命令树里缺少：|missing from the server command tree:
             已跳过安全预检，直接发送：|Safety checks skipped, sending directly:
-            正在设置范围，3 秒内未被拒绝会自动开始生成；如有报错会中止|Setting the range; generation starts on its own if not rejected within 3s and aborts on errors
+            无法发送指令，请检查连接|Could not send commands. Check your connection.
+            正在执行命令，范围设置成功后才会继续|Running commands. Waiting for each range setting to succeed.
             刚发过一遍，稍等一下再点（避免连点重复发送）|Just sent; wait a moment before clicking again (avoids duplicates)
             已发送|Sent
             条指令|commands
@@ -128,9 +131,9 @@ public final class Lang {
             继续生成|Resume generation
             已发送继续|Resume sent
             取消生成|Cancel generation
-            已发送取消；服务端还要一次确认，请点下面的「确认取消」|Cancel sent; the server needs one more confirmation, click “Confirm cancel” below
-            确认取消（/cs confirm）|Confirm cancel (/cs confirm)
-            已发送 /cs confirm，取消已确认|/cs confirm sent, cancel confirmed
+            已发送取消，请核对服务端提示后点击确认|Cancel sent. Check the server message before confirming
+            确认服务端操作（/cs confirm）|Confirm server action (/cs confirm)
+            已发送 /cs confirm，请查看服务端反馈|/cs confirm sent. Check the server response
             刷新进度|Refresh progress
             已请求最新进度|Requested the latest progress
             标记为已结束|Mark as finished
@@ -143,8 +146,8 @@ public final class Lang {
             按什么形状清理|Trim shape
             保留范围的中心（范围以内保留）|Center of the kept area (inside is kept)
             保留半径|Keep radius
-            # 第一阶段：设好范围（3 秒未被拒绝才进第二阶段）|# Stage 1: set the range (stage 2 runs only if not rejected within 3s)
-            # 第二阶段：服务端未报错才自动补发|# Stage 2: sent only if the server reports no error
+            # 第一阶段：逐条确认范围设置|# Stage 1: verify each range setting
+            # 第二阶段：请求服务端确认清理|# Stage 2: request trim confirmation
             # 形状|# shape
             · 中心|· center
             我确认要清理|I confirm the trim
@@ -153,9 +156,9 @@ public final class Lang {
             当前没有待执行的清理|No pending trim
             用户点了“取消待执行的清理”|User clicked “Cancel pending trim”
             已取消：这次清理不会再发出去|Cancelled: this trim will not be sent
-            只在发出范围设置后的 3 秒确认窗口内可点|Only clickable during the 3s window after the range is sent
+            等待范围设置时可以取消|Cancel while waiting for range settings
             将要执行的指令|Commands to run
-            先发范围设置，3 秒未被拒绝才自动补发 /cs trim|Sends the range first, then /cs trim automatically if not rejected within 3s
+            范围设置成功后发送 /cs trim|Sends /cs trim once the range is set
             复制清理指令|Copy trim commands
             已复制|Copied
             清理参数已改动|Trim parameters changed
@@ -169,7 +172,7 @@ public final class Lang {
             权限预检未通过，清理已阻止。|Permission precheck failed, trim blocked.
             已勾选忽略前置检测：跳过了命令树对 trim 的检查，服务端若不支持会自行拒绝。|“Ignore prerequisite check” is on: the trim command-tree check is skipped; the server rejects it if unsupported.
             上一次操作仍在等待服务端确认，请稍候|The previous action is still awaiting server confirmation, please wait
-            正在设置范围，3 秒内未被拒绝才自动发送清理；点错可点「取消待执行的清理」拦下|Setting the range; the trim is sent automatically if not rejected within 3s, click “Cancel pending trim” to stop it
+            正在设置范围，成功后将请求清理确认|Setting the range. Trim confirmation follows once it succeeds.
             维度|Dimension
             窗口半径（区块，最大 256）|Window radius (chunks, max 256)
             拉取热力图|Fetch heatmap
@@ -251,14 +254,13 @@ public final class Lang {
             （指令可能已经生效；备份记录已放回，可以再点一次回滚）|(the command may already have applied; the backup entry was restored, you can try again)
             set 确认超时，未记录备份：|set confirmation timed out, no backup recorded:
             （改动可能已生效，但面板无法确认，这条不能回滚）|(the change may already have applied, but the panel cannot confirm it, so this one cannot be rolled back)
-            已中止：确认状态已失效|Aborted: the confirmation state expired
-            已中止：连接已断开|Aborted: connection lost
-            范围设置未被服务端拒绝，补发|Range was not rejected by the server, resending
+            连接已断开|Connection lost
+            等待范围设置确认超时，请查看日志|Timed out waiting for the range setting. Check the log.
             回滚已被服务端确认：|Rollback confirmed by the server:
             回滚未生效，备份记录已放回历史：|Rollback did not take effect, backup entry returned to history:
             设置未生效，不计入备份：|Setting did not take effect, not recorded as a backup:
-            服务端在处理范围设置时报了错|The server reported an error while handling the range setting
-            世界名只允许字母数字与 _ - .|World name may only contain letters, digits and _ - .
+            服务端拒绝了指令，请查看日志|The server rejected the command. Check the log.
+            请输入有效维度编号，例如 minecraft:overworld|Enter a valid dimension ID, such as minecraft:overworld
             半径需在 1 ~ 1000000 之间|Radius must be between 1 and 1000000
             第二半径需在 0（不用）~ 1000000 之间|Second radius must be between 0 (unused) and 1000000
             星形需要第二半径（大于 0，且不超过主半径）|Star needs a second radius (greater than 0, not exceeding the main radius)
@@ -272,9 +274,9 @@ public final class Lang {
             只查前缀、参数随便发|Only the prefix is checked; arguments are sent as-is
             预览里有不属于 /|The preview contains lines that are not /
             的行：| lines:
-            world 参数不合法（只允许字母数字与 _ - .）：|invalid world argument (letters, digits and _ - . only):
+            world 参数不是有效的维度编号：|Invalid dimension ID in world command:
             不认识这个形状：|Unknown shape:
-            （可用：square/circle/diamond/triangle/star/oval）|(available: square/circle/diamond/triangle/star/oval)
+            （可用：square/circle/diamond/triangle/star/ellipse）|(available: square/circle/diamond/triangle/star/ellipse)
             radius 需要 1~2 个数字参数：|radius needs 1-2 numeric arguments:
             radius 参数不是整数：|radius argument is not an integer:
             radius 需在 1 ~ 1000000 之间：|radius must be between 1 and 1000000:

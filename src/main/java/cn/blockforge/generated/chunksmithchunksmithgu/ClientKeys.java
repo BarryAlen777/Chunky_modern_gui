@@ -4,8 +4,10 @@ import cn.blockforge.generated.chunksmithchunksmithgu.gui.PanelScreen;
 import com.mojang.blaze3d.platform.InputConstants;
 import net.minecraft.client.KeyMapping;
 import net.minecraft.client.Minecraft;
-import net.minecraftforge.event.TickEvent;
-import net.minecraftforge.eventbus.api.SubscribeEvent;
+import cn.blockforge.generated.chunksmithchunksmithgu.net.NetClient;
+import net.neoforged.bus.api.SubscribeEvent;
+import net.neoforged.neoforge.client.event.ClientPlayerNetworkEvent;
+import net.neoforged.neoforge.client.event.ClientTickEvent;
 import org.lwjgl.glfw.GLFW;
 
 /**
@@ -24,11 +26,20 @@ public final class ClientKeys {
     private ClientKeys() {
     }
 
-    /** forge 总线上的客户端 tick 监听。 */
+    /** 客户端每一刻的末尾轮询，以及退出世界时清理本次连接的状态。 */
     public static final class TickEvents {
         @SubscribeEvent
-        public void onTick(TickEvent.ClientTickEvent e) {
-            if (e.phase != TickEvent.Phase.END) return;
+        public void onLogout(ClientPlayerNetworkEvent.LoggingOut event) {
+            CommandRunner.failPending();
+            PrereqStatus.resetConnection();
+            NetClient.resetConnection();
+            PanelState.trimConfirmed = false;
+            PanelState.lastCommandSentMs = 0;
+            PanelState.clearTask();
+        }
+
+        @SubscribeEvent
+        public void onTick(ClientTickEvent.Post event) {
             Minecraft mc = Minecraft.getInstance();
             if (mc.level == null || mc.player == null) return;
 

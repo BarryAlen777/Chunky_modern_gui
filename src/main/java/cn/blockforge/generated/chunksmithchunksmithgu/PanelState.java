@@ -20,8 +20,9 @@ public final class PanelState {
     }
 
     // ---------- 表单（生成页） ----------
-    public static volatile String world = "world";
-    public static volatile String shape = "square";     // square circle oval diamond triangle star
+    public static final String DEFAULT_WORLD = "minecraft:overworld";
+    public static volatile String world = DEFAULT_WORLD;
+    public static volatile String shape = "square";     // square circle ellipse diamond triangle star
     public static volatile String centerMode = "here";  // here spawn coords
     public static volatile int centerX = 0;
     public static volatile int centerZ = 0;

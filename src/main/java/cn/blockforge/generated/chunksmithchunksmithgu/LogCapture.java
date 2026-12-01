@@ -4,9 +4,9 @@ import net.minecraft.client.Minecraft;
 import net.minecraft.client.resources.sounds.SimpleSoundInstance;
 import net.minecraft.network.chat.Component;
 import net.minecraft.sounds.SoundEvents;
-import net.minecraftforge.client.event.ClientChatReceivedEvent;
-import net.minecraftforge.common.MinecraftForge;
-import net.minecraftforge.eventbus.api.SubscribeEvent;
+import net.neoforged.bus.api.SubscribeEvent;
+import net.neoforged.neoforge.client.event.ClientChatReceivedEvent;
+import net.neoforged.neoforge.common.NeoForge;
 
 import java.util.Locale;
 import java.util.regex.Matcher;
@@ -43,11 +43,15 @@ public final class LogCapture {
     public static final LogCapture INSTANCE = new LogCapture();
 
     /**
-     * 最近 2.5 秒内我们发过指令 ⇒ 期间的系统回包基本都属于面板。
+     * 最近 3 秒内我们发过指令 ⇒ 期间的系统回包基本都属于面板。
      * 窗口刻意小于默认自动刷新间隔（5 秒），避免任务运行期窗口常驻、把无关系统消息
      * （进服提示、别的模组的播报）也当成面板回包。
      */
-    private static final long REPLY_WINDOW_MS = 2500;
+    private static final long REPLY_WINDOW_MS = 3000;
+    // Chunksmith 回用法说明代表参数被拒；中文版有些用法仍写着旧命令根名。
+    private static final Pattern P_SELECTION_USAGE = Pattern.compile(
+            "(?i)^\\s*(?:\\[(?:chunksmith|chunky)]\\s*)?/?(?:cs|chunksmith|chunky|cy)\\s+"
+                    + "(?:world|shape|pattern|center|spawn|radius|worldborder|corners)\\b.*\\s-\\s");
 
     private static final Pattern P_PCT = Pattern.compile("(\\d{1,3}(?:\\.\\d+)?)\\s*%");
     // EN "Processed: 2623 chunks" / ZH "处理了 2623 个区块"（Chunky 完成行用的就是“处理了”）
@@ -124,20 +128,14 @@ public final class LogCapture {
     }
 
     public static void init() {
-        MinecraftForge.EVENT_BUS.register(INSTANCE);
+        NeoForge.EVENT_BUS.register(INSTANCE);
     }
 
     @SubscribeEvent
-    public void onChat(ClientChatReceivedEvent e) {
-        try {
-            // 只处理系统消息。Forge 1.20.1 里系统消息的 sender 不是 null，而是
-            // Util.NIL_UUID（全 0 UUID）——以前写成 `if (e.getSender() != null) return;`，
-            // 等于把所有系统消息全丢掉：/cs 的进度、完成、取消回包一条都进不来，
-            // 任务页永远“正在生成”、进度/速度是空的，日志里也只剩面板自己发的指令。
-            // 现在用 Forge 提供的 isSystem()：玩家聊天 = false，指令回包 / 系统播报 = true。
-            if (!e.isSystem()) return;
-            handle(e.getMessage());
-        } catch (Throwable ignored) { }
+    public void onChat(ClientChatReceivedEvent.System event) {
+        // 只接收聊天栏中的系统消息，跳过玩家聊天和动作栏。
+        if (event.isOverlay()) return;
+        handle(event.getMessage());
     }
 
     private void handle(Component comp) {
@@ -145,9 +143,12 @@ public final class LogCapture {
         if (text.isEmpty()) return;
         String lower = text.toLowerCase(Locale.ROOT);
 
+        boolean sequencePending = CommandRunner.isTrimPending() || CommandRunner.isStartPending();
+        boolean selectionUsage = sequencePending && P_SELECTION_USAGE.matcher(text).find();
         boolean mine = lower.contains("chunky") || lower.contains("chunksmith") || lower.contains("cs ")
                 || lower.contains("chunk") || lower.contains("区块") || lower.contains("task")
-                || lower.contains("任务") || isReplyFresh();
+                || lower.contains("任务") || isReplyFresh() || selectionUsage
+                || (sequencePending && isFailureText(lower));
         if (!mine) return;
 
         boolean cancelish = lower.contains("cancel") || lower.contains("取消")
@@ -161,7 +162,8 @@ public final class LogCapture {
         PanelState.Level lv = PanelState.Level.INFO;
         // 失败/拒绝措辞统一走 FAIL_TERMS：只认 error/failed/exception 那三个词时，
         // “Invalid world.” “World not found.” “You don't have permission.” 会被当成 INFO。
-        boolean failed = isFailureText(lower);
+        int selectionReply = sequencePending ? SelectionReply.received(text) : 0;
+        boolean failed = selectionUsage || (selectionReply == 0 && isFailureText(lower));
         if (failed) {
             lv = PanelState.Level.ERROR;
         } else if (cancelish || lower.contains("pause") || lower.contains("warn")
@@ -202,9 +204,10 @@ public final class LogCapture {
             }
         }
 
-        // 出错时把面板挂着的“等确认”状态作废：set 备份不记、trim 序列中止
-        if (lv == PanelState.Level.ERROR) {
+        if (failed) {
             CommandRunner.failPending();
+        } else if (selectionReply != 0) {
+            CommandRunner.acceptSelectionReply(selectionReply);
         }
 
         // 只有真正的进度行才允许改数字。Chunksmith 每次 /cs progress 在进度行后面还会跟一条

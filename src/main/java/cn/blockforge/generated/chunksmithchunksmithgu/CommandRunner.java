@@ -1,9 +1,10 @@
 package cn.blockforge.generated.chunksmithchunksmithgu;
 
 import net.minecraft.client.Minecraft;
+import net.minecraft.client.multiplayer.ClientPacketListener;
 
 import java.util.List;
-import java.util.function.BooleanSupplier;
+import java.util.Locale;
 
 /**
  * 指令执行器：统一走玩家聊天指令通道（单人=本城内服，多人=服务器校验权限），
@@ -15,20 +16,16 @@ import java.util.function.BooleanSupplier;
  *       “Set key to value” 才写入备份历史（由 {@link LogCapture} 驱动 {@link #confirmSet}）；
  *       出错回包会作废 pending（{@link #failPending}），不会把没生效的改动记成备份；
  *       超时没人确认也会写日志说明这次没记备份。</li>
- *   <li><b>trim 两阶段</b>：清理（trim）不可逆，先把 world/pattern/center/radius 发出去，
- *       等一个短窗口内没有报错回包，才补发 {@code /cs trim}；任何错误都中止后续清理。</li>
- *   <li><b>start 两阶段</b>（与 trim 同一套机制）：生成也先只发范围设置，
- *       未被拒绝才补发启动指令，避免 world/center/radius 被拒后用旧选择启动。</li>
+ *   <li>生成与清理共用同一条指令队列，每个范围设置收到成功回复后才继续。</li>
+ *   <li>范围设置被拒绝、超时或断开连接时，丢弃队列中的后续指令。</li>
  * </ul>
  */
 public final class CommandRunner {
 
     /** 挂在等待服务端确认的 set 改动。 */
     private static volatile PendingSet pendingSet;
-    /** 两阶段清理：非空表示选择已发出、trim 待发。 */
-    private static volatile PendingSeq pendingTrim;
-    /** 两阶段启动：非空表示范围已发出、start 待发。 */
-    private static volatile PendingSeq pendingStart;
+    /** 客户端线程上的范围执行队列，生成和清理互斥。 */
+    private static PendingSeq pendingSequence;
 
     private static final class PendingSet {
         final String key, value; final boolean rollback; final long sentMs;
@@ -37,20 +34,25 @@ public final class CommandRunner {
         PendingSet(String k, String v, boolean r) { key = k; value = v; rollback = r; sentMs = System.currentTimeMillis(); }
     }
 
-    /** 通用“两阶段”挂账：设置已发出，等窗口内无错误再补发 finalCmd。 */
     private static final class PendingSeq {
-        final String finalCmd; final long sentMs; final BooleanSupplier stillValid;
-        PendingSeq(String cmd, BooleanSupplier stillValid) {
-            finalCmd = cmd; sentMs = System.currentTimeMillis(); this.stillValid = stillValid;
+        final List<String> lines;
+        final boolean trim;
+        final String root;
+        final ClientPacketListener connection;
+        int nextLine;
+        int awaiting;
+        long sentAt;
+        String sentLine;
+
+        PendingSeq(List<String> lines, boolean trim, ClientPacketListener connection) {
+            this.lines = List.copyOf(lines);
+            this.trim = trim;
+            this.root = PrereqStatus.rootCommand;
+            this.connection = connection;
         }
     }
 
-    /**
-     * 设置发出后等多久补发 trim/start（毫秒）。
-     * 这是个启发式窗口——服务端错误回包晚于窗口时就拦不住了。
-     * 从 2.2s 放宽到 3s 给慢服更多反应时间（UI 上写明"未报错才自动补发"）。
-     */
-    private static final long TRIM_DELAY_MS = 3000;
+    private static final long SELECTION_TIMEOUT_NS = 10_000_000_000L;
     /** set 确认等待上限，超时后丢弃 pending（并写日志），避免旧回包对错位。 */
     private static final long SET_PENDING_MS = 10_000;
 
@@ -107,72 +109,49 @@ public final class CommandRunner {
         return true;
     }
 
-    /** 按顺序发送多条（跳过 # 注释）。 */
-    public static boolean sendSequence(List<String> lines) {
+    public static boolean beginTrimSequence(List<String> lines) {
+        return beginSequence(lines, true);
+    }
+
+    public static boolean beginStartSequence(List<String> lines) {
+        return beginSequence(lines, false);
+    }
+
+    private static boolean beginSequence(List<String> lines, boolean trim) {
         Minecraft mc = Minecraft.getInstance();
-        if (mc.player == null || mc.getConnection() == null) return false;
-        boolean ok = true;
-        for (String l : lines) {
-            if (l == null || l.isBlank() || l.trim().startsWith("#")) continue;
-            ok &= send(l.trim());
-        }
-        return ok;
-    }
-
-    // ==================== 两阶段序列（trim / start 共用） ====================
-
-    /** 发出 trim 的“选范围”部分；服务端没报错才会由 {@link #tick()} 补发真正的 trim。 */
-    public static boolean beginTrimSequence(List<String> setupLines) {
-        if (pendingTrim != null || pendingStart != null) return false;   // 上一次操作还在等确认
-        if (!sendSequence(setupLines)) return false;
-        // 这里不再回读 PanelState.trimConfirmed：面板在发出后就把勾选作废（一次确认只对一次清理有效），
-        // 要中止第二阶段走 cancelTrimPending（改参数 / 服务端报错都会调）。
-        pendingTrim = new PendingSeq(PrereqStatus.rootCommand + " trim", () -> true);
+        ClientPacketListener connection = mc.getConnection();
+        if (pendingSequence != null || mc.player == null || connection == null || lines.isEmpty()) return false;
+        pendingSequence = new PendingSeq(lines, trim, connection);
+        advanceSequence();
         return true;
     }
 
-    /** 发出 start 的“选范围”部分；服务端没报错才补发启动指令（报告 P1-6）。 */
-    public static boolean beginStartSequence(List<String> setupLines, String finalCmd) {
-        if (pendingTrim != null || pendingStart != null) return false;
-        if (!sendSequence(setupLines)) return false;
-        pendingStart = new PendingSeq(finalCmd, () -> true);
-        return true;
-    }
-
-    /** 当前是否有清理在等第二阶段（供 UI 禁用按钮）。 */
     public static boolean isTrimPending() {
-        return pendingTrim != null;
+        return pendingSequence != null && pendingSequence.trim;
     }
 
-    /** 当前是否有启动在等第二阶段。 */
     public static boolean isStartPending() {
-        return pendingStart != null;
+        return pendingSequence != null && !pendingSequence.trim;
     }
 
-    /** 取消尚未发出的第二阶段清理。 */
     public static void cancelTrimPending(String reason) {
-        if (pendingTrim != null) {
-            pendingTrim = null;
-            PanelState.log(PanelState.Level.ERROR, "清理已中止：" + reason);
-        }
+        if (isTrimPending()) cancelSequence(reason);
     }
 
-    /** 取消尚未发出的第二阶段启动（不报错，只是作废）。 */
     public static void cancelStartPending(String reason) {
-        if (pendingStart != null) {
-            pendingStart = null;
-            PanelState.log(PanelState.Level.WARN, "启动已中止：" + reason);
-        }
+        if (isStartPending()) cancelSequence(reason);
     }
 
-    /**
-     * 每客户端 tick 调用：驱动两阶段序列的延时与 set 确认超时。
-     * 窗口内任何错误回包都会走 {@link #failPending()} 把计划作废；
-     * 安静到点才补发最后那条危险指令（trim / start）。
-     */
+    private static void cancelSequence(String reason) {
+        PendingSeq sequence = pendingSequence;
+        if (sequence == null) return;
+        pendingSequence = null;
+        PanelState.log(PanelState.Level.WARN, (sequence.trim ? "清理已中止：" : "启动已中止：") + reason);
+        if (sequence.sentLine != null) PanelState.log(PanelState.Level.INFO, "/ " + sequence.sentLine);
+    }
+
     public static void tick() {
-        advance(pendingTrim, "清理");
-        advance(pendingStart, "启动");
+        advanceSequence();
         // set 确认超时不再静默丢弃（报告 P1-7）：明确告诉用户这次结果，别让人以为有备份
         PendingSet ps = pendingSet;
         if (ps != null && System.currentTimeMillis() - ps.sentMs > SET_PENDING_MS) {
@@ -193,22 +172,49 @@ public final class CommandRunner {
         }
     }
 
-    private static void advance(PendingSeq p, String what) {
-        if (p == null) return;
-        if (System.currentTimeMillis() - p.sentMs < TRIM_DELAY_MS) return;
-        // 先摘对应的挂账，避免重入
-        if (p == pendingTrim) pendingTrim = null; else pendingStart = null;
-        if (!p.stillValid.getAsBoolean()) {
-            PanelState.log(PanelState.Level.WARN, what + "已中止：确认状态已失效");
-            return;
-        }
+    private static void advanceSequence() {
+        PendingSeq sequence = pendingSequence;
+        if (sequence == null) return;
         Minecraft mc = Minecraft.getInstance();
-        if (mc.player == null || mc.getConnection() == null) {
-            PanelState.log(PanelState.Level.WARN, what + "已中止：连接已断开");
+        if (mc.player == null || mc.getConnection() != sequence.connection) {
+            cancelSequence("连接已断开");
             return;
         }
-        PanelState.log(PanelState.Level.INFO, "范围设置未被服务端拒绝，补发 " + p.finalCmd);
-        send(p.finalCmd);
+        if (sequence.awaiting != 0) {
+            if (selectionTimedOut(sequence)) cancelSequence("等待范围设置确认超时，请查看日志");
+            return;
+        }
+        if (sequence.nextLine >= sequence.lines.size()) {
+            pendingSequence = null;
+            return;
+        }
+
+        String line = sequence.lines.get(sequence.nextLine++);
+        String[] args = line.split("\\s+", 3);
+        sequence.awaiting = args.length >= 2 && args[0].equals(sequence.root)
+                ? SelectionReply.expected(args[1].toLowerCase(Locale.ROOT)) : 0;
+        sequence.sentAt = System.nanoTime();
+        sequence.sentLine = line;
+        if (!send(line)) {
+            cancelSequence("连接已断开");
+        } else if (sequence.awaiting == 0 && sequence.nextLine == sequence.lines.size()) {
+            pendingSequence = null;
+        }
+    }
+
+    private static boolean selectionTimedOut(PendingSeq sequence) {
+        return System.nanoTime() - sequence.sentAt >= SELECTION_TIMEOUT_NS;
+    }
+
+    /** 聊天事件只标记回包，下一次客户端 tick 再发送后续指令。 */
+    public static void acceptSelectionReply(int reply) {
+        PendingSeq sequence = pendingSequence;
+        if (sequence == null || sequence.awaiting == 0) return;
+        if (selectionTimedOut(sequence)) {
+            cancelSequence("等待范围设置确认超时，请查看日志");
+            return;
+        }
+        sequence.awaiting &= ~reply;
     }
 
     // ==================== set 备份确认 ====================
@@ -273,12 +279,7 @@ public final class CommandRunner {
                 PanelState.log(PanelState.Level.WARN, "设置未生效，不计入备份：" + ps.key + " = " + ps.value);
             }
         }
-        if (pendingTrim != null) {
-            cancelTrimPending("服务端在处理范围设置时报了错");
-        }
-        if (pendingStart != null) {
-            cancelStartPending("服务端在处理范围设置时报了错");
-        }
+        cancelSequence("服务端拒绝了指令，请查看日志");
     }
 
     /** 复制文本到系统剪贴板。 */

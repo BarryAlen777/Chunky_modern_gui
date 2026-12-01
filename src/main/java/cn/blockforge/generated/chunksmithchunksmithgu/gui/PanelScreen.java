@@ -2,13 +2,13 @@ package cn.blockforge.generated.chunksmithchunksmithgu.gui;
 
 import cn.blockforge.generated.chunksmithchunksmithgu.ChunkSmithGuiMod;
 import cn.blockforge.generated.chunksmithchunksmithgu.ChunkSmithGuiPaths;
+import cn.blockforge.generated.chunksmithchunksmithgu.ClientKeys;
 import cn.blockforge.generated.chunksmithchunksmithgu.CommandBuilder;
 import cn.blockforge.generated.chunksmithchunksmithgu.CommandRunner;
 import cn.blockforge.generated.chunksmithchunksmithgu.Lang;
 import cn.blockforge.generated.chunksmithchunksmithgu.PanelState;
 import cn.blockforge.generated.chunksmithchunksmithgu.PrereqStatus;
 import cn.blockforge.generated.chunksmithchunksmithgu.Settings;
-import cn.blockforge.generated.chunksmithchunksmithgu.net.Net;
 import cn.blockforge.generated.chunksmithchunksmithgu.net.NetClient;
 import net.minecraft.Util;
 import net.minecraft.client.Minecraft;
@@ -47,7 +47,7 @@ public class PanelScreen extends Screen {
     public static final int VW = 660;
     public static final int VH = 400;
 
-    private static final List<String> SHAPES = List.of("square", "circle", "diamond", "triangle", "star", "oval");
+    private static final List<String> SHAPES = List.of("square", "circle", "diamond", "triangle", "star", "ellipse");
     private static final List<String> SHAPE_NAMES = List.of("方形", "圆形", "菱形", "三角形", "星形", "椭圆");
     private static final List<String> CENTERS = List.of("here", "spawn", "coords");
     private static final List<String> CENTER_NAMES = List.of("当前位置", "世界出生点", "指定坐标");
@@ -144,13 +144,13 @@ public class PanelScreen extends Screen {
         computeTransform();
         PanelState.warmUpSets();   // 把上次的 /cs set 备份历史读回内存（回滚跨重启可用）
         NetClient.requestHandshake();
+        PrereqStatus.refreshTree();
         buildChrome();
         buildTab();
         // 前置会“续跑”上次没跑完的任务，刚进游戏时它已经在跑了；面板得主动问几次才知道
         probeBudget = 4;
         nextProbeMs = 0;
         lastAutoRefreshMs = 0;
-        PrereqStatus.refreshTree();
     }
 
     /** 输入框/文本区是否处于编辑状态——ClientKeys 靠它决定 P 键要不要关面板。 */
@@ -190,8 +190,9 @@ public class PanelScreen extends Screen {
         dt = Math.max(0.001f, Math.min(0.1f, (now - lastFrameMs) / 1000f));
         lastFrameMs = now;
 
-        this.renderBackground(g);
-        computeTransform();        double vx = (mouseX - ox) / scale;
+        this.renderBackground(g, mouseX, mouseY, partialTick);
+        computeTransform();
+        double vx = (mouseX - ox) / scale;
         double vy = (mouseY - oy) / scale;
 
         updateDynamic();
@@ -228,7 +229,7 @@ public class PanelScreen extends Screen {
      * 视觉几乎无差别，每帧少几十次整屏 fill 和一套模糊。
      */
     @Override
-    public void renderBackground(GuiGraphics g) {
+    public void renderBackground(GuiGraphics g, int mouseX, int mouseY, float partialTick) {
         g.fill(0, 0, this.width, this.height, 0x90000000);
     }
 
@@ -381,7 +382,7 @@ public class PanelScreen extends Screen {
         double vx = (mx - ox) / scale, vy = (my - oy) / scale;
         if (!inside(vx, vy)) return false;
         boolean hit = routeClick(vx, vy, button);
-        if (!hit) clearFocus();
+        if (!hit) clearWidgetFocus();
         return hit;
     }
 
@@ -418,24 +419,28 @@ public class PanelScreen extends Screen {
     }
 
     @Override
-    public boolean mouseScrolled(double mx, double my, double amount) {
+    public boolean mouseScrolled(double mx, double my, double horizontalAmount, double amount) {
         computeTransform();
         double vx = (mx - ox) / scale, vy = (my - oy) / scale;
         for (Widget w : widgets) if (w.active && w.visible && w.mouseScrolled(vx, vy, amount)) return true;
         for (Widget w : chrome) if (w.active && w.visible && w.mouseScrolled(vx, vy, amount)) return true;
-        return super.mouseScrolled(mx, my, amount);
+        return super.mouseScrolled(mx, my, horizontalAmount, amount);
     }
 
     @Override
     public boolean keyPressed(int key, int scan, int mods) {
         // （报告 P1-3）控件自己退出编辑（文本区按 Esc 结束单行编辑等）后，
         // focus 还指着它。不清理的话下面的"一律吞掉"会吃掉所有后续按键，键盘像卡死。
-        if (focus != null && !focus.isEditing()) clearFocus();
+        if (focus != null && !focus.isEditing()) clearWidgetFocus();
         if (focus != null) {
             if (focus.keyPressed(key, scan, mods)) return true;
-            if (key == GLFW.GLFW_KEY_ESCAPE) { clearFocus(); return true; }
+            if (key == GLFW.GLFW_KEY_ESCAPE) { clearWidgetFocus(); return true; }
             // 输入框聚焦时其它按键一律吞掉：原版 Screen 会拿 E 去开背包并顺手 onClose()，
             // 那会让用户在世界名里打字母 E 时面板直接消失、输入丢失。
+            return true;
+        }
+        if (ClientKeys.TOGGLE.matches(key, scan)) {
+            onClose();
             return true;
         }
         return super.keyPressed(key, scan, mods);
@@ -458,7 +463,7 @@ public class PanelScreen extends Screen {
         if (focus != null) focus.setFocus(true);
     }
 
-    private void clearFocus() {
+    private void clearWidgetFocus() {
         if (focus != null) focus.setFocus(false);
         focus = null;
     }
@@ -654,7 +659,7 @@ public class PanelScreen extends Screen {
         widgets.add(zf);
 
         y += 34;
-        widgets.add(new Widget.Label(xL, y, "主半径 / 第二半径（区块，星形必填、椭圆选填）", false));
+        widgets.add(new Widget.Label(xL, y, "主半径 / 第二半径（方块，椭圆可填第二半径）", false));
         Widget.Field rf = Widget.Field.num(xL, y + 11, 146, 16, PanelState.radius, 1, 1000000);
         rf.onChanged = () -> { PanelState.radius = rf.valid() ? (int) rf.longValue() : 0; onGenParamChange(); };
         widgets.add(rf);
@@ -694,6 +699,7 @@ public class PanelScreen extends Screen {
             manualPreviewLines = new ArrayList<>(ls);
             if (previewLb != null) previewLb.text = previewCaption();
             if (restoreBtn != null) restoreBtn.active = true;
+            CommandRunner.cancelStartPending("生成参数已改动，重新点“开始生成”");
         };
         // 恢复跟随表单时同步一次当前内容
         if (manualPreviewLines != null) previewTa.setLines(manualPreviewLines);
@@ -716,7 +722,7 @@ public class PanelScreen extends Screen {
         Widget.Button reset = new Widget.Button(xR + third + 6, 314, third, 18, "重置表单");
         reset.stone = true;
         reset.onPress = () -> {
-            PanelState.world = "world";
+            PanelState.world = PanelState.DEFAULT_WORLD;
             PanelState.shape = "square";
             PanelState.centerMode = "here";
             PanelState.centerX = 0;
@@ -724,7 +730,8 @@ public class PanelScreen extends Screen {
             PanelState.radius = 500;
             PanelState.radius2 = 0;
             manualPreviewLines = null;
-            buildTab();     // 直接重建当前页即可，不用绕道任务页
+            onGenParamChange();
+            buildTab();
             toast("表单已重置为默认值");
         };
         widgets.add(reset);
@@ -732,6 +739,7 @@ public class PanelScreen extends Screen {
         restoreBtn.stone = true;
         restoreBtn.active = manualPreviewLines != null;
         restoreBtn.onPress = () -> {
+            CommandRunner.cancelStartPending("生成参数已改动，重新点“开始生成”");
             manualPreviewLines = null;
             refreshPreview();
             if (previewLb != null) previewLb.text = previewCaption();
@@ -757,14 +765,10 @@ public class PanelScreen extends Screen {
         previewTa.setLines(Arrays.asList(CommandBuilder.buildPreview().split("\n")));
     }
 
-    /**
-     * 生成页任何一个参数变了：刷新预览，并作废还在等第二阶段的那次启动。
-     *
-     * <p>以前只有清理页会这么做。点完“开始生成”再改半径/中心，3 秒后照样按旧的范围
-     * 补发 {@code /cs start}，用户以为改动生效了，其实跑的是上一次的选择。
-     * 清理和生成现在对称：改了参数就中止待发的那条危险指令。</p>
-     */
+    /** 改动共用的范围参数时，刷新预览并中止还在等待回包的操作。 */
     private void onGenParamChange() {
+        PanelState.trimConfirmed = false;
+        CommandRunner.cancelTrimPending("清理参数已改动");
         refreshPreview();
         if (CommandRunner.isStartPending()) {
             CommandRunner.cancelStartPending("生成参数已改动，重新点“开始生成”");
@@ -831,27 +835,18 @@ public class PanelScreen extends Screen {
             }
             PanelState.log(PanelState.Level.WARN, "已跳过安全预检，直接发送：" + bad);
         }
-        if (manualPreviewLines == null) {
-            // 两阶段启动（报告 P1-6）：先发范围设置，服务端没报错才自动补发 start，
-            // 避免 world/center/radius 被拒后 start 按旧选择悄悄跑起来。
-            if (!CommandRunner.beginStartSequence(CommandBuilder.buildSelection(), CommandBuilder.startCommand())) {
-                toast("上一条两阶段指令还在等服务端确认，稍等一下");
-                return;
-            }
-            toast("正在设置范围，3 秒内未被拒绝会自动开始生成；如有报错会中止");
-            return;
-        }
-        // 手动编辑过的预览行数与次序由用户自己排，按原样连发。
-        // 手动模式没有“等第二阶段”这个挂账，连点两下就会真的发两遍，所以这里补一个
-        // 1.2 秒的连点保护（表单模式由 pendingStart 挡住重复点击）。
+        // 手动预览保留编辑后的次序，范围设置仍须逐条收到成功回复。
         long now = System.currentTimeMillis();
-        if (now - lastManualSendMs < 1200) {
+        if (manualPreviewLines != null && now - lastManualSendMs < 1200) {
             toast("刚发过一遍，稍等一下再点（避免连点重复发送）");
             return;
         }
-        lastManualSendMs = now;
-        CommandRunner.sendSequence(lines);
-        toast("已发送 " + lines.size() + " 条指令");
+        if (!CommandRunner.beginStartSequence(lines)) {
+            toast("无法发送指令，请检查连接");
+            return;
+        }
+        if (manualPreviewLines != null) lastManualSendMs = now;
+        toast("正在执行命令，范围设置成功后才会继续");
     }
 
     // ---- 任务页 ----
@@ -900,16 +895,16 @@ public class PanelScreen extends Screen {
         cancel.textColor = Theme.DANGER;
         cancel.onPress = () -> {
             CommandRunner.send(cs() + " cancel");
-            toast("已发送取消；服务端还要一次确认，请点下面的「确认取消」");
+            toast("已发送取消，请核对服务端提示后点击确认");
         };
         widgets.add(cancel);
         // 服务端收到 /cs cancel 后仍要 /cs confirm 才算数，所以单独给一个确认键
-        Widget.Button confirmCancel = new Widget.Button(bx, by += pitch, bw, 24, "确认取消（/cs confirm）");
+        Widget.Button confirmCancel = new Widget.Button(bx, by += pitch, bw, 24, "确认服务端操作（/cs confirm）");
         confirmCancel.iconPath = Icons.STOP;
         confirmCancel.textColor = Theme.DANGER;
         confirmCancel.onPress = () -> {
             CommandRunner.send(cs() + " confirm");
-            toast("已发送 /cs confirm，取消已确认");
+            toast("已发送 /cs confirm，请查看服务端反馈");
         };
         widgets.add(confirmCancel);
         Widget.Button prog = new Widget.Button(bx, by += pitch, bw, 24, "刷新进度");
@@ -974,9 +969,8 @@ public class PanelScreen extends Screen {
         widgets.add(zf);
 
         y += 30;
-        // （报告 P1-1/P1-2）清理与生成对同一形状用同一套半径语义：
-        // 星形必填、椭圆选填；buildTrimSelection() 通过 radiusLine() 一并发给服务端。
-        widgets.add(new Widget.Label(x0, y, "保留半径 / 第二半径（区块，星形必填、椭圆选填）", false));
+        // 清理和生成用同一套规则，椭圆可以单独设置第二半径。
+        widgets.add(new Widget.Label(x0, y, "保留半径 / 第二半径（方块，椭圆可填第二半径）", false));
         Widget.Field rf = Widget.Field.num(x0, y + 11, 146, 16, PanelState.radius, 1, 1000000);
         rf.onChanged = () -> { PanelState.radius = rf.valid() ? (int) rf.longValue() : 0; onTrimParamChange(); };
         widgets.add(rf);
@@ -999,9 +993,7 @@ public class PanelScreen extends Screen {
         widgets.add(run);
         trimRunBtn = run;
 
-        // 发出范围设置后的那 3 秒里，"我确认要清理" 已经被作废、执行按钮也灰了，
-        // 以前只能靠改一个参数才会中止（onTrimParamChange）。给一个明确的悔棋按钮：
-        // 点错清理、或者想起世界/半径选错了，3 秒内点它就能拦下还没发出的 /cs trim。
+        // 等待范围回包时可取消尚未发出的 /cs trim。
         y += 26;
         Widget.Button cancelTrim = new Widget.Button(x0, y, 300, 18, "取消待执行的清理");
         cancelTrim.stone = true;
@@ -1016,13 +1008,13 @@ public class PanelScreen extends Screen {
         };
         widgets.add(cancelTrim);
         trimCancelBtn = cancelTrim;
-        Widget.Label cancelHint = new Widget.Label(x0, y + 20, "只在发出范围设置后的 3 秒确认窗口内可点", false);
+        Widget.Label cancelHint = new Widget.Label(x0, y + 20, "等待范围设置时可以取消", false);
         cancelHint.colorOverride = Theme.INK_SOFT;
         widgets.add(cancelHint);
 
         int xR = 344, wR = VW - 28 - xR;
         widgets.add(new Widget.Label(xR, 76, "将要执行的指令", false));
-        Widget.Label seqNote = new Widget.Label(xR, 90, "先发范围设置，3 秒未被拒绝才自动补发 /cs trim", false);
+        Widget.Label seqNote = new Widget.Label(xR, 90, "范围设置成功后发送 /cs trim", false);
         seqNote.colorOverride = Theme.INK_SOFT;
         widgets.add(seqNote);
         trimTa = new Widget.ScrollText(xR, 104, wR, 148);
@@ -1034,6 +1026,8 @@ public class PanelScreen extends Screen {
             toast("已复制");
         };
         widgets.add(copy);
+        widgets.add(new Widget.Label(xR, 287, "先核对服务端提示里的清理范围", false));
+        widgets.add(new Widget.Label(xR, 300, "请到任务页确认清理", false));
         rebuildTrimPreview();
     }
 
@@ -1046,6 +1040,7 @@ public class PanelScreen extends Screen {
         }
         if (trimRunBtn != null) trimRunBtn.active = false;
         CommandRunner.cancelTrimPending("清理参数已改动");
+        CommandRunner.cancelStartPending("生成参数已改动，重新点“开始生成”");
         rebuildTrimPreview();
     }
 
@@ -1087,15 +1082,16 @@ public class PanelScreen extends Screen {
         } else if (PrereqStatus.commandTreeSeen) {
             PanelState.log(PanelState.Level.WARN, "已勾选忽略前置检测：跳过了命令树对 trim 的检查，服务端若不支持会自行拒绝。");
         }
-        // 两阶段：先发范围设置，服务端没报错才自动补发 /cs trim
-        if (!CommandRunner.beginTrimSequence(CommandBuilder.buildTrimSelection())) {
+        if (CommandRunner.isStartPending()) {
             toast("上一次操作仍在等待服务端确认，请稍候");
             return;
         }
-        toast("正在设置范围，3 秒内未被拒绝才自动发送清理；点错可点「取消待执行的清理」拦下");
-        // 清理是破坏性操作：勾选只对这一次有效，发出去就作废。
-        // 否则 3 秒后第二阶段发出、按钮重新可用，连点两下第二次就不用再确认了。
-        // （改任何一个清理参数也会走 onTrimParamChange()，把旧勾选作废并中止第二阶段。）
+        if (!CommandRunner.beginTrimSequence(CommandBuilder.buildTrim())) {
+            toast("无法发送指令，请检查连接");
+            return;
+        }
+        toast("正在设置范围，成功后将请求清理确认");
+        // 每次清理请求都要重新勾选。
         PanelState.trimConfirmed = false;
         if (trimConfirmToggle != null) { trimConfirmToggle.on = false; trimConfirmToggle.syncLabel(); }
         if (trimRunBtn != null) trimRunBtn.active = false;
@@ -1106,9 +1102,9 @@ public class PanelScreen extends Screen {
         List<Widget.Line> out = new ArrayList<>();
         // 这个框里既有指令原文（不能动），也有面板自己写的分隔说明（要跟着语言翻），
         // 所以说明行在生成时就翻好，框本身保持“不翻译”。
-        out.add(new Widget.Line(Lang.t("# 第一阶段：设好范围（3 秒未被拒绝才进第二阶段）"), Theme.BTN_TEXT_OFF));
+        out.add(new Widget.Line(Lang.t("# 第一阶段：逐条确认范围设置"), Theme.BTN_TEXT_OFF));
         for (String s : CommandBuilder.buildTrimSelection()) out.add(new Widget.Line("/ " + s, 0xFFE8D9AE));
-        out.add(new Widget.Line(Lang.t("# 第二阶段：服务端未报错才自动补发"), Theme.BTN_TEXT_OFF));
+        out.add(new Widget.Line(Lang.t("# 第二阶段：请求服务端确认清理"), Theme.BTN_TEXT_OFF));
         out.add(new Widget.Line("/ " + CommandBuilder.trimCommand(), Theme.DANGER));
         String radiusText = Lang.t("保留半径") + " " + PanelState.radius;
         if (CommandBuilder.shapeHasRadius2(PanelState.shape) && PanelState.radius2 > 0) {
@@ -1186,8 +1182,8 @@ public class PanelScreen extends Screen {
     private void rebuildDims() {
         dims.clear();
         dimNames.clear();
-        if (Net.serverWorlds != null && !Net.serverWorlds.isEmpty()) {
-            dims.addAll(Net.serverWorlds);
+        if (NetClient.serverWorlds != null && !NetClient.serverWorlds.isEmpty()) {
+            dims.addAll(NetClient.serverWorlds);
         } else {
             dims.add("minecraft:overworld");
             dims.add("minecraft:the_nether");
@@ -1439,8 +1435,8 @@ public class PanelScreen extends Screen {
         if (trimCancelBtn != null) trimCancelBtn.active = CommandRunner.isTrimPending();
 
         // 握手晚于建页到达时，维度下拉跟着刷新（报告 P1-31）。只在内容真变了时重建一次。
-        if (tab == Tab.HEAT && Net.serverWorlds != shownWorlds) {
-            shownWorlds = Net.serverWorlds;
+        if (tab == Tab.HEAT && NetClient.serverWorlds != shownWorlds) {
+            shownWorlds = NetClient.serverWorlds;
             rebuildDims();
             buildTab();
             return;

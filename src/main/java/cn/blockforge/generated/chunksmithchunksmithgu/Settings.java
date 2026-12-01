@@ -70,7 +70,8 @@ public final class Settings {
             P.setProperty("heatRadius", String.valueOf(heatmapRadius));
             P.setProperty("uiScale", String.valueOf(uiScalePercent));
             P.setProperty("decorations", String.valueOf(decorations));
-            P.setProperty("language", language);
+            if (languageChosen) P.setProperty("language", language);
+            else P.remove("language");
             try (var writer = Files.newBufferedWriter(file(), StandardCharsets.UTF_8)) {
                 P.store(writer, "ChunkSmith Panel Settings");
             }

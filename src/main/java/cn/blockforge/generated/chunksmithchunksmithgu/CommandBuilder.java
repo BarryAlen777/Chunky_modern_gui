@@ -11,7 +11,7 @@ import java.util.regex.Pattern;
  */
 public final class CommandBuilder {
 
-    private static final Pattern WORLD_OK = Pattern.compile("[A-Za-z0-9_\\-.]+");
+    private static final Pattern WORLD_OK = Pattern.compile("(?:[a-z0-9_.-]+:)?[a-z0-9_.-]+(?:/[a-z0-9_.-]+)*");
 
     private CommandBuilder() {
     }
@@ -21,15 +21,11 @@ public final class CommandBuilder {
         List<String> problems = new ArrayList<>();
         String w = PanelState.world == null ? "" : PanelState.world.trim();
         if (w.isEmpty() || !WORLD_OK.matcher(w).matches())
-            problems.add("世界名只允许字母数字与 _ - .");
+            problems.add("请输入有效维度编号，例如 minecraft:overworld");
         if (PanelState.radius < 1 || PanelState.radius > 1_000_000)
             problems.add("半径需在 1 ~ 1000000 之间");
         if (PanelState.radius2 < 0 || PanelState.radius2 > 1_000_000)
             problems.add("第二半径需在 0（不用）~ 1000000 之间");
-        if (PanelState.shape.equals("star") && PanelState.radius2 < 1)
-            problems.add("星形需要第二半径（大于 0，且不超过主半径）");
-        if (PanelState.shape.equals("star") && PanelState.radius2 > PanelState.radius)
-            problems.add("星形的第二半径不能超过主半径");
         if (PanelState.centerMode.equals("coords")) {
             if (PanelState.centerX < -30_000_000 || PanelState.centerX > 30_000_000)
                 problems.add("X 坐标超出世界边界");
@@ -39,25 +35,16 @@ public final class CommandBuilder {
         return problems;
     }
 
-    /**
-     * 清理页专用校验（报告 P1-1）：只检查 trim 真正会用到的参数。
-     * 之前 doTrim() 复用生成页的 validate()，里面带"星形必须有第二半径"的生成页规则，
-     * 而清理页当时没有这个输入框，选星形清理会被一条指向不存在字段的错误拦住。
-     * 现在清理页也提供第二半径输入框（与 P1-2 配套），规则对得上、提示也说得清。
-     */
+    /** 校验清理页的维度、保留半径和中心坐标。 */
     public static List<String> validateTrim() {
         List<String> problems = new ArrayList<>();
         String w = PanelState.world == null ? "" : PanelState.world.trim();
         if (w.isEmpty() || !WORLD_OK.matcher(w).matches())
-            problems.add("世界名只允许字母数字与 _ - .");
+            problems.add("请输入有效维度编号，例如 minecraft:overworld");
         if (PanelState.radius < 1 || PanelState.radius > 1_000_000)
             problems.add("保留半径需在 1 ~ 1000000 之间");
         if (PanelState.radius2 < 0 || PanelState.radius2 > 1_000_000)
             problems.add("第二半径需在 0（不用）~ 1000000 之间");
-        if (PanelState.shape.equals("star") && PanelState.radius2 < 1)
-            problems.add("清理星形需要第二半径（在下面的输入框里填，大于 0 且不超过保留半径）");
-        if (PanelState.shape.equals("star") && PanelState.radius2 > PanelState.radius)
-            problems.add("清理星形的第二半径不能超过保留半径");
         if (PanelState.centerMode.equals("coords")) {
             if (PanelState.centerX < -30_000_000 || PanelState.centerX > 30_000_000)
                 problems.add("X 坐标超出世界边界");
@@ -67,18 +54,9 @@ public final class CommandBuilder {
         return problems;
     }
 
-    public static boolean needsRadius2() {
-        return shapeHasRadius2(PanelState.shape);
-    }
-
-    /**
-     * 哪些形状带第二半径。Chunksmith 的 {@code /cs radius} 支持一/两个参数
-     * （一个 = 方形/圆，两个 = 椭圆/矩形半径 x z）；星形同样吃两个半径。
-     * 之前只认 star，选椭圆时预览画的是椭圆、服务端收到的却是单半径——
-     * 生成出来跟看到的不是一个形状。
-     */
+    /** 椭圆可单独设置 Z 轴半径。Chunksmith 4 的星形只使用主半径。 */
     public static boolean shapeHasRadius2(String shape) {
-        return shape.equals("star") || shape.equals("oval");
+        return shape.equals("ellipse");
     }
 
     /** 生成完整指令序列（含选择与启动，逐行）。 */
@@ -93,12 +71,12 @@ public final class CommandBuilder {
         return PrereqStatus.rootCommand + " start";
     }
 
-    /** 只生成“选范围”的部分（world/pattern/center/radius），不含 start。 */
+    /** 生成设置范围的指令序列，供生成和清理共用。 */
     public static List<String> buildSelection() {
         String cs = PrereqStatus.rootCommand;
         List<String> l = new ArrayList<>();
         l.add(cs + " world " + PanelState.world.trim());
-        l.add(cs + " " + shapeCmd() + " " + PanelState.shape);
+        l.add(cs + " " + PrereqStatus.SHAPE_COMMAND + " " + PanelState.shape);
         l.addAll(centerLines());
         l.add(radiusLine());
         return l;
@@ -110,11 +88,6 @@ public final class CommandBuilder {
         if (shapeHasRadius2(PanelState.shape) && PanelState.radius2 > 0)
             return cs + " radius " + PanelState.radius + " " + PanelState.radius2;
         return cs + " radius " + PanelState.radius;
-    }
-
-    /** 选形状的子命令名（Chunksmith=pattern / Chunky=shape，按命令树自动认）。 */
-    private static String shapeCmd() {
-        return PrereqStatus.shapeCommand == null ? "pattern" : PrereqStatus.shapeCommand;
     }
 
     /** 中心：当前位置 / 世界出生点 / 指定坐标。 */
@@ -147,28 +120,16 @@ public final class CommandBuilder {
         return PrereqStatus.rootCommand + " trim";
     }
 
-    /** trim 清理指令：Chunksmith（原版 Chunky 也是）的 trim 用的是“当前选择”，
-     * 本身不接受形状/半径参数。所以先把世界、形状、中心、保留半径设好，最后再跑 trim，
-     * 否则服务端会因为参数不合法直接拒绝，看着就是“清理不动”。
-     */
+    /** 先设置范围，再请求服务端生成清理确认。最终确认由玩家单独发送。 */
     public static List<String> buildTrim() {
         List<String> l = new ArrayList<>(buildTrimSelection());
         l.add(PrereqStatus.rootCommand + " trim");
         return l;
     }
 
-    /** trim 的第一阶段：只设范围，不含 trim 本身。
-     *  半径走 radiusLine()（报告 P1-2）：星形/椭圆带第二半径时，清理范围和生成范围
-     *  语义一致，之前只发单半径，椭圆/星形的清理范围与服务端预期对不上。
-     */
+    /** 清理和生成用同一套范围参数。 */
     public static List<String> buildTrimSelection() {
-        String cs = PrereqStatus.rootCommand;
-        List<String> l = new ArrayList<>();
-        l.add(cs + " world " + PanelState.world.trim());
-        l.add(cs + " " + shapeCmd() + " " + PanelState.shape);
-        l.addAll(centerLines());
-        l.add(radiusLine());
-        return l;
+        return buildSelection();
     }
 
     /** 把编辑过的预览文本拆成可执行行。 */
@@ -185,7 +146,7 @@ public final class CommandBuilder {
 
     /** 面板认识的形状名（手动预览里 pattern/shape 行只接受这些）。 */
     private static final List<String> KNOWN_SHAPES =
-            List.of("square", "circle", "diamond", "triangle", "star", "oval");
+            List.of("square", "circle", "diamond", "triangle", "star", "ellipse");
 
     /** 已知的、参数不该越界的子命令之外，其它子命令一律放行（前置后面加命令不用改这里）。 */
     private static final Set<String> NO_ARG_CHECK = Set.of("start", "trim", "progress");
@@ -212,10 +173,10 @@ public final class CommandBuilder {
             if (NO_ARG_CHECK.contains(sub)) continue;
             if (sub.equals("world")) {
                 if (parts.length >= 3 && !WORLD_OK.matcher(parts[2]).matches())
-                    return "world 参数不合法（只允许字母数字与 _ - .）：" + t;
-            } else if (sub.equals("pattern") || sub.equals("shape")) {
+                    return "world 参数不是有效的维度编号：" + t;
+            } else if (sub.equals("shape")) {
                 if (parts.length >= 3 && !KNOWN_SHAPES.contains(parts[2].toLowerCase(Locale.ROOT)))
-                    return "不认识这个形状：" + parts[2] + "（可用：square/circle/diamond/triangle/star/oval）";
+                    return "不认识这个形状：" + parts[2] + "（可用：square/circle/diamond/triangle/star/ellipse）";
             } else if (sub.equals("radius")) {
                 int cnt = parts.length - 2;
                 if (cnt < 1 || cnt > 2) return "radius 需要 1~2 个数字参数：" + t;

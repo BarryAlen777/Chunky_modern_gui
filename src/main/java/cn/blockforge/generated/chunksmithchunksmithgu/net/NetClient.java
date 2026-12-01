@@ -1,86 +1,109 @@
 package cn.blockforge.generated.chunksmithchunksmithgu.net;
 
 import cn.blockforge.generated.chunksmithchunksmithgu.PanelState;
+import cn.blockforge.generated.chunksmithchunksmithgu.PrereqStatus;
 import net.minecraft.client.Minecraft;
-import net.minecraft.network.Connection;
+import net.minecraft.network.protocol.common.custom.CustomPacketPayload;
+import net.neoforged.neoforge.network.PacketDistributor;
+import net.neoforged.neoforge.network.registration.NetworkRegistry;
 
-/**
- * 客户端专用的网络入口：只有面板界面会调用这两个方法。
- *
- * <p>为什么单独成类：{@link Net} 是客户端、服务端都会加载的公共类，
- * 里面一旦出现 {@code Minecraft} / 单人服务器 {@code IntegratedServer} 这类
- * 客户端专属类型，专用服务器在验证 {@code Net} 时就会去加载它们，然后被 Forge 的
- * Runtime Dist Cleaner 以 “Attempted to load class ... for invalid dist DEDICATED_SERVER”
- * 拦下，模组直接加载失败、服务器启动中断。</p>
- *
- * <p>这个类只被 GUI 引用，而 GUI 只在客户端加载，所以专用服务器永远碰不到它。</p>
- */
+import java.util.List;
+import java.util.concurrent.ArrayBlockingQueue;
+import java.util.concurrent.ThreadPoolExecutor;
+import java.util.concurrent.TimeUnit;
+
+/** 客户端握手、请求和回包处理，不在专用服务器加载。 */
 public final class NetClient {
+    public static List<String> serverWorlds;
+    private static final ThreadPoolExecutor LOCAL_SCAN = new ThreadPoolExecutor(1, 1, 30, TimeUnit.SECONDS,
+            new ArrayBlockingQueue<>(1), runnable -> {
+                Thread thread = new Thread(runnable, "ChunksmithPanel-Heatmap-SP");
+                thread.setDaemon(true);
+                return thread;
+            }, new ThreadPoolExecutor.DiscardOldestPolicy());
 
     private NetClient() {
     }
 
-    /** 服务端连接上是否装了我们这条通道（ vanilla/未安装 时为 false）。 */
-    private static boolean serverHasChannel() {
-        try {
-            Connection con = Minecraft.getInstance().getConnection() == null
-                    ? null : Minecraft.getInstance().getConnection().getConnection();
-            return con != null && Net.CHANNEL.isRemotePresent(con);
-        } catch (Throwable t) {
-            return false;
-        }
+    private static boolean serverHasChannel(CustomPacketPayload.Type<?> type) {
+        var listener = Minecraft.getInstance().getConnection();
+        return listener != null && NetworkRegistry.hasChannel(listener, type.id());
     }
 
-    /** 面板打开时向服务端问一次前置/世界信息（服务端没装模组则静默跳过）。 */
     public static void requestHandshake() {
-        try {
-            if (!serverHasChannel()) {
-                Net.serverWorlds = null;
-                return;
-            }
-            Net.CHANNEL.sendToServer(new Net.HandshakeC2S());
-        } catch (Throwable t) {
-            Net.serverWorlds = null;
+        var listener = Minecraft.getInstance().getConnection();
+        if (serverWorlds == null && listener != null) {
+            // 即使服务器只装了前置，也能从原版登录包取到已注册维度。
+            serverWorlds = listener.levels().stream().map(key -> key.location().toString()).sorted().toList();
         }
+        if (serverHasChannel(Net.HandshakeC2S.TYPE)) PacketDistributor.sendToServer(new Net.HandshakeC2S());
     }
 
-    /** 客户端发起：单人直接本地扫；多人发请求给服务端。 */
+    public static void handleHandshake(Net.HandshakeS2C message) {
+        // 原版登录包给出完整列表，握手包只在没有列表时补齐，避免截断很多自定义维度的存档。
+        if (serverWorlds == null || serverWorlds.isEmpty()) serverWorlds = message.worlds;
+        PrereqStatus.serverVersion = message.prereqVersion;
+        PrereqStatus.invalidateOkCache();
+    }
+
+    public static void resetConnection() {
+        serverWorlds = null;
+        PanelState.nextHeatRequestId();
+        PanelState.heat = null;
+        PanelState.heatNoServer = false;
+        PanelState.heatRequestSentMs = 0;
+    }
+
     public static void requestHeatmap(String dim, int cx, int cz, int half) {
         int requestId = PanelState.nextHeatRequestId();
+        int window = Math.clamp(half, Net.MIN_HALF, Net.MAX_HALF);
         PanelState.heatRequestSentMs = System.currentTimeMillis();
         PanelState.heatNoServer = false;
         Minecraft mc = Minecraft.getInstance();
-        if (mc.getSingleplayerServer() != null) {
-            // 单人：后台线程直接扫本地存档，不走网络
-            var localServer = mc.getSingleplayerServer();
-            Thread t = new Thread(() -> {
+        var localServer = mc.getSingleplayerServer();
+        if (mc.isSingleplayer() && localServer != null) {
+            var dimension = Net.resolveLevel(localServer, dim);
+            if (dimension == null) {
+                PanelState.heatRequestSentMs = 0;
+                PanelState.log(PanelState.Level.WARN, "维度不存在");
+                return;
+            }
+            LOCAL_SCAN.execute(() -> {
                 try {
-                    Net.ScanResult r = Net.scanRegions(localServer, dim, cx, cz, half);
-                    if (requestId == PanelState.heatRequestId) {
-                        PanelState.heat = r.toData(dim, cx, cz, half);
-                    }
-                } catch (Throwable e) {
-                    if (requestId == PanelState.heatRequestId) {
-                        PanelState.log(PanelState.Level.WARN, "热力图扫描失败: " + e);
-                    }
+                    var data = Net.scanRegions(localServer, dimension, cx, cz, window).toData(dim, cx, cz, window);
+                    mc.execute(() -> {
+                        if (requestId == PanelState.heatRequestId) {
+                            PanelState.heatRequestSentMs = 0;
+                            PanelState.heat = data;
+                        }
+                    });
+                } catch (RuntimeException e) {
+                    mc.execute(() -> {
+                        if (requestId == PanelState.heatRequestId) {
+                            PanelState.heatRequestSentMs = 0;
+                            PanelState.log(PanelState.Level.WARN, "热力图扫描失败: " + e);
+                        }
+                    });
                 }
-            }, "ChunksmithPanel-Heatmap-SP");
-            t.setDaemon(true);
-            t.start();
+            });
             return;
         }
-        // 多人：Forge 对未安装的通道不会抛异常，而是静默丢包 —— 必须主动探测，
-        // 否则面板会永远停在“请求中”。探测不到就直接给出可读提示。
-        if (!serverHasChannel()) {
+        if (!serverHasChannel(Net.HeatmapC2S.TYPE)) {
             PanelState.heatNoServer = true;
             PanelState.log(PanelState.Level.WARN, "服务器未安装面板模组服务端部分，热力图需要服务端支持。");
             return;
         }
-        try {
-            Net.CHANNEL.sendToServer(new Net.HeatmapC2S(requestId, dim, cx, cz, half));
-        } catch (Throwable t) {
-            PanelState.heatNoServer = true;
-            PanelState.log(PanelState.Level.WARN, "热力图请求发送失败: " + t);
+        PacketDistributor.sendToServer(new Net.HeatmapC2S(requestId, dim, cx, cz, window));
+    }
+
+    public static void handleHeatmap(Net.HeatmapS2C message) {
+        if (message.requestId != PanelState.heatRequestId) return;
+        PanelState.heatRequestSentMs = 0;
+        if (!message.reason.isEmpty()) {
+            PanelState.log(PanelState.Level.WARN, "热力图请求被服务端拒绝：" + message.reason);
+            return;
         }
+        var result = new Net.ScanResult(message.rx, message.rz, message.bits);
+        PanelState.heat = result.toData(message.dim, message.cx, message.cz, message.half);
     }
 }
