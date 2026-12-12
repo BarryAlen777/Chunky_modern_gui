@@ -26,7 +26,6 @@ public final class ChunkSmithGuiMod {
 
         // —— 公共初始化（客户端 / 服务端都要） ——
         Settings.load();
-        PrereqStatus.scan();       // 只看模组列表，不碰客户端类
         Net.register(modBus);      // 注册面板的网络通道（握手 / 热力图）
 
         // —— 客户端初始化 ——

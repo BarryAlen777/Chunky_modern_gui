@@ -1,13 +1,15 @@
 plugins { id 'java'; id 'net.minecraftforge.gradle' version '[6.0,6.2)' }
-version = '1.2.0-r32'
+version = '2.0.0-r43'
 group = 'cn.blockforge.generated.chunksmithchunksmithgu'
-base { archivesName = 'chunksmith_modern_gui' }
+base { archivesName = 'Chunky Modern GUI' }
 java.toolchain.languageVersion = JavaLanguageVersion.of(17)
 minecraft { mappings channel: 'official', version: '1.20.1' }
 dependencies { minecraft 'net.minecraftforge:forge:1.20.1-47.4.0' }
 tasks.withType(JavaCompile).configureEach { options.encoding = 'UTF-8' }
 processResources {
-    def props = [mod_id: 'chunksmith_modern_gui', mod_name: 'Chunksmith modern gui', mod_version: project.version,
+    // 安装包文件名保留构建号；模组列表只显示正式版本号。
+    def releaseVersion = project.version.toString().replaceFirst(/-r[0-9]+$/, '')
+    def props = [mod_id: 'chunksmith_modern_gui', mod_name: 'Chunky现代化面板', mod_version: releaseVersion,
                  minecraft_version: '1.20.1', forge_version: '47.4.0']
     inputs.properties props
     filteringCharset = 'UTF-8'
@@ -18,3 +20,9 @@ jar {
     from('LICENSE') { into 'META-INF' }
 }
 jar.finalizedBy('reobfJar')
+tasks.register('backendSmokeTest', JavaExec) {
+    dependsOn testClasses
+    classpath = sourceSets.test.runtimeClasspath
+    mainClass = 'cn.blockforge.generated.chunksmithchunksmithgu.BackendSmokeTest'
+}
+tasks.named('check') { dependsOn tasks.named('backendSmokeTest') }

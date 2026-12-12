@@ -2,6 +2,7 @@ package cn.blockforge.generated.chunksmithchunksmithgu.gui;
 
 import cn.blockforge.generated.chunksmithchunksmithgu.ChunkSmithGuiMod;
 import cn.blockforge.generated.chunksmithchunksmithgu.ChunkSmithGuiPaths;
+import cn.blockforge.generated.chunksmithchunksmithgu.ChunkyTasks;
 import cn.blockforge.generated.chunksmithchunksmithgu.CommandBuilder;
 import cn.blockforge.generated.chunksmithchunksmithgu.CommandRunner;
 import cn.blockforge.generated.chunksmithchunksmithgu.Lang;
@@ -47,8 +48,15 @@ public class PanelScreen extends Screen {
     public static final int VW = 660;
     public static final int VH = 400;
 
-    private static final List<String> SHAPES = List.of("square", "circle", "diamond", "triangle", "star", "oval");
-    private static final List<String> SHAPE_NAMES = List.of("方形", "圆形", "菱形", "三角形", "星形", "椭圆");
+    private static final List<String> SHAPE_NAMES = List.of("方形", "圆形", "菱形", "三角形", "星形", "椭圆", "矩形");
+    private PrereqStatus.Backend shownBackend;
+    private String shownRoot;
+    private boolean shownTrimAvailable;
+    private Widget.Button startBtn;
+    private static final List<String> TASK_COMMANDS = List.of("pause", "continue", "cancel", "progress");
+    private final List<Widget.Button> taskButtons = new ArrayList<>();
+
+    private static String modeText(String zh, String en) { return Lang.english() ? en : zh; }
     private static final List<String> CENTERS = List.of("here", "spawn", "coords");
     private static final List<String> CENTER_NAMES = List.of("当前位置", "世界出生点", "指定坐标");
     private static final String[] LOG_FILTER_NAMES = {"全部", "仅警告/错误", "仅指令"};
@@ -134,7 +142,12 @@ public class PanelScreen extends Screen {
     private static final java.text.SimpleDateFormat HHMMSS = new java.text.SimpleDateFormat("HH:mm:ss");
 
     public PanelScreen() {
-        super(Component.literal(ChunkSmithGuiMod.MOD_NAME + " " + Lang.t("指令面板")));
+        super(panelTitle());
+    }
+
+    private static Component panelTitle() {
+        Settings.syncLanguage(Minecraft.getInstance().getLanguageManager().getSelected());
+        return Component.literal(ChunkSmithGuiMod.MOD_NAME + " " + Lang.t("指令面板"));
     }
 
     @Override
@@ -143,6 +156,10 @@ public class PanelScreen extends Screen {
         heatHalf = Settings.heatmapRadius;
         computeTransform();
         PanelState.warmUpSets();   // 把上次的 /cs set 备份历史读回内存（回滚跨重启可用）
+        PrereqStatus.refreshTree();
+        shownBackend = PrereqStatus.backend;
+        shownRoot = PrereqStatus.rootCommand;
+        if (PrereqStatus.usesDimensionIds()) ChunkyTasks.select(PanelState.world);
         NetClient.requestHandshake();
         buildChrome();
         buildTab();
@@ -194,6 +211,15 @@ public class PanelScreen extends Screen {
         computeTransform();        double vx = (mouseX - ox) / scale;
         double vy = (mouseY - oy) / scale;
 
+        if (shownBackend != PrereqStatus.backend || !java.util.Objects.equals(shownRoot, PrereqStatus.rootCommand)) {
+            shownBackend = PrereqStatus.backend;
+            shownRoot = PrereqStatus.rootCommand;
+            manualPreviewLines = null;
+            if (PrereqStatus.usesDimensionIds()) ChunkyTasks.select(PanelState.world);
+            buildTab();
+        } else if (tab == Tab.TRIM && shownTrimAvailable != trimAvailable()) {
+            buildTab();
+        }
         updateDynamic();
         maybeAutoRefresh(now);
 
@@ -249,7 +275,7 @@ public class PanelScreen extends Screen {
         if (PanelState.task != PanelState.Task.NONE) { probeBudget = 0; return; }
         if (probeBudget <= 0) return;
         // 服务端明确回了“未知命令”就不用再问了；否则即使前置检测一时不准，也亲自问一次
-        if (PrereqStatus.serverRejected) return;
+        if (!PrereqStatus.supports("progress")) return;
         if (now < nextProbeMs) return;
         probeBudget--;
         nextProbeMs = now + 2000;
@@ -261,59 +287,22 @@ public class PanelScreen extends Screen {
         Font f = Minecraft.getInstance().font;
         String s;
         int color;
-        // （报告 P2-4）状态条不再只看 localPresent()：服务端的权威信号优先。
-        boolean tree = PrereqStatus.commandTreeSeen;
-        if (PrereqStatus.serverRejected) {
-            s = "前置未就绪：服务端不认识 /" + cs() + " 指令，或服务器没装前置";
+        String name = PrereqStatus.modeName();
+        if (!PrereqStatus.identified()) {
+            s = switch (PrereqStatus.backend) {
+                case CONFLICT -> modeText("服务器同时装了 Chunksmith 和 Chunky，请只留一个", "Both Chunksmith and Chunky are installed. Keep only one.");
+                case NONE -> modeText("服务器未安装前置，请安装 Chunksmith 或 Chunky", "Install either Chunksmith or Chunky on the server.");
+                default -> modeText("尚未识别前置：请确认服务器已安装前置且已给你指令权限", "Backend not detected. Check server installation and command permissions.");
+            };
             color = Theme.DANGER;
-        } else if (tree) {
-            if (PrereqStatus.perm == PrereqStatus.Perm.READONLY) {
-                // 命令树是按权限过滤后下发的。只读账号看不到 start/trim，
-                // 以前会笼统报“命令树里缺少 /cs start”，看着像前置装坏了。
-                s = "服务端 /" + cs() + " 可用，但你这个账号没有管理权限（开始/清理需要管理员）";
-                color = Theme.WARN;
-            } else {
-                String miss = PrereqStatus.missingSubcommands();
-                if (miss != null) {
-                    s = "服务端已装前置，但命令树里缺少：" + miss;
-                    color = Theme.WARN;
-                } else {
-                    s = "服务端 /" + cs() + " 可用 · 权限 " + permText() + " · 就绪";
-                    color = Theme.OK;
-                }
-            }
-        } else if (PrereqStatus.localPresent()) {
-            boolean single = Minecraft.getInstance().isSingleplayer();
-            if (single) {
-                s = "前置 " + (PrereqStatus.localModName == null ? "ChunkSmith" : PrereqStatus.localModName)
-                        + (PrereqStatus.localVersion == null ? "" : " v" + PrereqStatus.localVersion)
-                        + " 已装 · 权限 " + permText() + " · 就绪";
-                color = Theme.OK;
-            } else if (PrereqStatus.commandTreeSynced) {
-                // 命令树同步好了却没有 cs 节点：要么服务端没装，要么玩家没权限（树被过滤掉了）。
-                s = "服务端没有下发 /" + cs() + " 指令：服务器没装前置，或你这个账号没有管理权限";
-                color = Theme.DANGER;
-            } else {
-                s = "前置 " + (PrereqStatus.localModName == null ? "ChunkSmith" : PrereqStatus.localModName)
-                        + " 已装 · 等服务端命令树同步…";
-                color = Theme.WARN;
-            }
-        } else if (PrereqStatus.commandTreeSynced) {
-            // 同样两种可能，别一口咬定“没装前置”——非管理员看到的命令树里本来就没有 /cs。
-            s = "没看到 /" + cs() + " 指令：可能服务端没装前置，也可能你这个账号没有管理员权限";
+        } else if (PrereqStatus.perm != PrereqStatus.Perm.OPERATOR) {
+            s = name + " · " + modeText("当前账号没有管理指令权限", "No management commands available for this account");
             color = Theme.WARN;
         } else {
-            s = "未检测到 ChunkSmith 前置：把它放进 mods 文件夹；服务端已装时可勾选“忽略前置检测”";
-            color = Theme.DANGER;
-        }
-        // （报告 P2-12）版本比对结果按输入串缓存，别每帧重新解析
-        if (PrereqStatus.versionMismatchCached()) {
-            s = "前置版本不一致（本地 " + PrereqStatus.localVersion + " / 服务端 " + PrereqStatus.serverVersion + "）· " + s;
-            color = Theme.WARN;
-        }
-        if (PanelState.forceIgnoreSafety) {
-            s = "注意：已开启“跳过安全预检” · " + s;
-            color = Theme.DANGER;
+            String missing = PrereqStatus.missingSubcommands(false);
+            s = name + " · /" + cs() + " · " + (missing == null ? modeText("就绪", "Ready")
+                    : modeText("缺少指令：", "Missing commands: ") + missing);
+            color = missing == null ? Theme.OK : Theme.WARN;
         }
         g.drawString(f, fits(f, Lang.t(s), VW - 48), 24, 62, color, false);
     }
@@ -507,8 +496,7 @@ public class PanelScreen extends Screen {
         playPauseBtn.iconPath = PanelState.task == PanelState.Task.RUNNING ? Icons.PAUSE : Icons.PLAY;
         playPauseBtn.onPress = () -> {
             boolean running = PanelState.task == PanelState.Task.RUNNING;
-            CommandRunner.send(cs() + (running ? " pause" : " continue"));
-            playPauseBtn.iconPath = running ? Icons.PLAY : Icons.PAUSE;
+            sendTaskAction(running ? "pause" : "continue", running ? "已发送暂停" : "已发送继续");
         };
         chrome.add(playPauseBtn);
         playPauseHint = iconHint(bx + 28, "暂停");
@@ -597,6 +585,8 @@ public class PanelScreen extends Screen {
         previewLb = null;
         restoreBtn = null;
         taskStatus = null;
+        taskButtons.clear();
+        startBtn = null;
         trimTa = null;
         trimConfirmToggle = null;
         trimRunBtn = null;
@@ -623,15 +613,20 @@ public class PanelScreen extends Screen {
         int xL = 28, wL = 300;
         int y = 76;
 
-        widgets.add(new Widget.Label(xL, y, "世界名（/cs world）", false));
-        Widget.Field wf = Widget.Field.str(xL, y + 11, wL, 16, PanelState.world);
-        wf.onChanged = () -> { PanelState.world = wf.value; onGenParamChange(); };
-        widgets.add(wf);
+        if (PrereqStatus.usesDimensionIds()) {
+            addDimensionPicker(xL, y, wL, this::onGenParamChange);
+        } else {
+            widgets.add(new Widget.Label(xL, y, "世界名", false));
+            Widget.Field wf = Widget.Field.str(xL, y + 11, wL, 16, PanelState.world);
+            wf.onChanged = () -> { PanelState.world = wf.value; onGenParamChange(); };
+            widgets.add(wf);
+        }
 
         y += 34;
         widgets.add(new Widget.Label(xL, y, "形状", false));
         Widget.Cycle shape = new Widget.Cycle(xL, y + 11, wL, 16, "",
-                SHAPES, SHAPE_NAMES, Math.max(0, SHAPES.indexOf(PanelState.shape)));
+                CommandBuilder.shapes(), SHAPE_NAMES.subList(0, CommandBuilder.shapes().size()),
+                Math.max(0, CommandBuilder.shapes().indexOf(PanelState.shape)));
         shape.onChange = i -> { PanelState.shape = shape.value(); onGenParamChange(); };
         widgets.add(shape);
 
@@ -654,7 +649,9 @@ public class PanelScreen extends Screen {
         widgets.add(zf);
 
         y += 34;
-        widgets.add(new Widget.Label(xL, y, "主半径 / 第二半径（区块，星形必填、椭圆选填）", false));
+        widgets.add(new Widget.Label(xL, y, PrereqStatus.usesDimensionIds()
+                ? modeText("半径（方块）· 椭圆和矩形可设置第二半径", "Radius (blocks) · second radius for ellipse and rectangle")
+                : "主半径 / 第二半径（区块，星形必填、椭圆选填）", false));
         Widget.Field rf = Widget.Field.num(xL, y + 11, 146, 16, PanelState.radius, 1, 1000000);
         rf.onChanged = () -> { PanelState.radius = rf.valid() ? (int) rf.longValue() : 0; onGenParamChange(); };
         widgets.add(rf);
@@ -663,28 +660,10 @@ public class PanelScreen extends Screen {
         widgets.add(r2);
 
         y += 34;
-        Widget.Toggle ignore = new Widget.Toggle(xL, y, 190, 16, "忽略前置检测", PanelState.forceIgnorePrereq);
-        ignore.onChange = b -> PanelState.forceIgnorePrereq = b;
-        widgets.add(ignore);
-        Widget.Toggle particles = new Widget.Toggle(xL + 198, y, 102, 16, "运行粒子", Settings.particles);
+        Widget.Toggle particles = new Widget.Toggle(xL, y, 130, 16, "运行粒子", Settings.particles);
         particles.onChange = b -> { Settings.particles = b; Settings.save(); };
         widgets.add(particles);
-        // （报告 P1-4）“跳过安全预检”是独立的第二个开关：只管权限预检与预览参数安全网。
-        // 和“忽略前置检测”分开，用户为了绕过前置误报时不会顺带废掉安全检查。
-        y += 22;
-        Widget.Toggle safety = new Widget.Toggle(xL, y, 210, 16, "高级：跳过安全预检", PanelState.forceIgnoreSafety);
-        safety.onChange = b -> {
-            PanelState.forceIgnoreSafety = b;
-            if (b) PanelState.log(PanelState.Level.WARN,
-                    "已开启“跳过安全预检”：权限预检与预览参数检查被绕过，发指令前请自己确认无误。");
-        };
-        if (PanelState.forceIgnoreSafety) safety.textColor = Theme.DANGER;
-        widgets.add(safety);
-        // 说明文字改到开关正下方独占一行：原来挂在开关右边（x=246）会压到右侧命令预览区，
-        // 而且后添加的预览控件还会把它盖住，字看起来“糊在别人的框上”。
-        Widget.Label safetyHint = new Widget.Label(xL, y + 20, "仅在你确定面板误判了你的权限/命令时使用", false);
-        safetyHint.colorOverride = Theme.INK_SOFT;
-        widgets.add(safetyHint);
+        widgets.add(new Widget.Label(xL, y + 24, modeText("面板由服务器前置决定，不需要手动切换。", "The server selects the panel automatically."), false));
 
         int xR = 344, wR = VW - 28 - xR;
         previewLb = new Widget.Label(xR, 76, previewCaption(), false);
@@ -703,6 +682,7 @@ public class PanelScreen extends Screen {
         Widget.Button start = new Widget.Button(xR, 286, wR, 22, "开始生成");
         start.iconPath = Icons.PLAY;
         start.onPress = this::doStart;
+        startBtn = start;
         widgets.add(start);
 
         int third = (wR - 12) / 3;
@@ -716,13 +696,9 @@ public class PanelScreen extends Screen {
         Widget.Button reset = new Widget.Button(xR + third + 6, 314, third, 18, "重置表单");
         reset.stone = true;
         reset.onPress = () -> {
-            PanelState.world = "world";
-            PanelState.shape = "square";
-            PanelState.centerMode = "here";
-            PanelState.centerX = 0;
-            PanelState.centerZ = 0;
-            PanelState.radius = 500;
-            PanelState.radius2 = 0;
+            PanelState.resetForm(PrereqStatus.usesDimensionIds() ? PrereqStatus.currentDimension() : "world");
+            if (PrereqStatus.usesDimensionIds()) ChunkyTasks.select(PanelState.world);
+            onGenParamChange();
             manualPreviewLines = null;
             buildTab();     // 直接重建当前页即可，不用绕道任务页
             toast("表单已重置为默认值");
@@ -739,6 +715,21 @@ public class PanelScreen extends Screen {
             toast("预览已恢复为跟随表单");
         };
         widgets.add(restoreBtn);
+    }
+
+    private void addDimensionPicker(int x, int y, int width, Runnable onChange) {
+        List<String> dims = PrereqStatus.dimensions();
+        widgets.add(new Widget.Label(x, y, modeText("维度（例如主世界或下界）", "Dimension (e.g. Overworld or Nether)"), false));
+        Widget.Cycle picker = new Widget.Cycle(x, y + 11, width, 16, "", dims, dims, Math.max(0, dims.indexOf(PanelState.world)));
+        picker.onChange = i -> {
+            PanelState.world = picker.value();
+            if (PrereqStatus.usesDimensionIds()) ChunkyTasks.select(PanelState.world);
+            PanelState.trimConfirmed = false;
+            lastAutoRefreshMs = nextProbeMs = 0;
+            probeBudget = 2;
+            onChange.run();
+        };
+        widgets.add(picker);
     }
 
     private String previewCaption() {
@@ -792,19 +783,8 @@ public class PanelScreen extends Screen {
                 return;
             }
         }
-        if (!PrereqStatus.prereqOk() && !PanelState.forceIgnorePrereq) {
-            // 命令树是按权限过滤后下发的：非管理员（非 OP）看到的树里根本没有 /cs 节点，
-            // 以前这种情况一律报“没检测到前置，请先安装”，把人往装模组的方向带。
-            // 现在把两种可能都说清楚，并给出继续试的开关。
-            if (PrereqStatus.commandTreeSynced && !PrereqStatus.commandTreeSeen) {
-                toast("服务端没下发 /cs 指令：可能没装前置，也可能你这个账号没有管理员权限；确认无误可勾选“忽略前置检测”");
-            } else {
-                toast("没检测到 ChunkSmith 前置，请先安装；确已安装可勾选“忽略前置检测”");
-            }
-            return;
-        }
-        if (!PrereqStatus.isOperator() && !PanelState.forceIgnoreSafety) {
-            toast("当前权限不足（需要管理员）。确认自己是管理端的话，可在生成页勾选独立的“跳过安全预检”");
+        if (!PrereqStatus.supports("start")) {
+            toast(modeText("当前不能开始生成，请查看上方前置状态", "Start is unavailable. Check the backend status above."));
             return;
         }
         List<String> lines = effectivePreviewLines();
@@ -813,8 +793,8 @@ public class PanelScreen extends Screen {
             return;
         }
         // 命令树检查（归“忽略前置检测”管）
-        String missing = PrereqStatus.missingSubcommands();
-        if (missing != null && !PanelState.forceIgnorePrereq) {
+        String missing = manualPreviewLines == null ? PrereqStatus.missingSubcommands(false) : null;
+        if (missing != null) {
             toast("服务端命令树里缺少：" + missing);
             PanelState.log(PanelState.Level.WARN, "服务端命令树里缺少：" + missing);
             return;
@@ -824,21 +804,25 @@ public class PanelScreen extends Screen {
         // 这是安全检查，只能由配置页的“跳过安全预检”独立开关放弃（报告 P1-4）。
         String bad = CommandBuilder.previewSanityCheck(lines);
         if (bad != null) {
-            if (!PanelState.forceIgnoreSafety) {
-                toast(bad);
-                PanelState.log(PanelState.Level.WARN, bad);
-                return;
-            }
-            PanelState.log(PanelState.Level.WARN, "已跳过安全预检，直接发送：" + bad);
+            toast(bad);
+            PanelState.log(PanelState.Level.WARN, bad);
+            return;
         }
-        if (manualPreviewLines == null) {
+        boolean endsWithStart = lines.get(lines.size() - 1).equals(CommandBuilder.startCommand());
+        if (manualPreviewLines == null || (PrereqStatus.usesDimensionIds() && endsWithStart)) {
             // 两阶段启动（报告 P1-6）：先发范围设置，服务端没报错才自动补发 start，
             // 避免 world/center/radius 被拒后 start 按旧选择悄悄跑起来。
-            if (!CommandRunner.beginStartSequence(CommandBuilder.buildSelection(), CommandBuilder.startCommand())) {
+            List<String> setup = lines.subList(0, lines.size() - 1);
+            if (PrereqStatus.usesDimensionIds() && !CommandBuilder.isCompleteChunkySelection(setup, CommandBuilder.command("world " + PanelState.world))) {
+                toast(modeText("请从当前维度开始，并各设置一次形状、中心和半径。", "Start with the selected dimension, then set shape, center and radius once each."));
+                return;
+            }
+            if (!CommandRunner.beginStartSequence(setup, CommandBuilder.startCommand())) {
                 toast("上一条两阶段指令还在等服务端确认，稍等一下");
                 return;
             }
-            toast("正在设置范围，3 秒内未被拒绝会自动开始生成；如有报错会中止");
+            if (PrereqStatus.usesDimensionIds()) toast(modeText("等待服务端确认范围；没有收到确认就不会启动。", "Waiting for the server to confirm the selection before starting."));
+            else toast("正在设置范围，3 秒内未被拒绝会自动开始生成；如有报错会中止");
             return;
         }
         // 手动编辑过的预览行数与次序由用户自己排，按原样连发。
@@ -865,7 +849,7 @@ public class PanelScreen extends Screen {
                         : PanelState.percent / 100.0,
                 () -> PanelState.percent < 0 ? "--" : String.format("%.0f%%", PanelState.percent)));
         y += 54;
-        widgets.add(new Widget.RowCard(x0, y, cw, 46, "已生成区块", Icons.CHART,
+        widgets.add(new Widget.RowCard(x0, y, cw, 46, PrereqStatus.isChunky() ? "已处理区块" : "已生成区块", Icons.CHART,
                 () -> (PanelState.processed >= 0 && PanelState.total > 0)
                         ? PanelState.processed / (double) PanelState.total
                         : (PanelState.task == PanelState.Task.RUNNING ? -1 : 0),
@@ -886,86 +870,105 @@ public class PanelScreen extends Screen {
         Widget.Button forceStart = new Widget.Button(bx, by, bw, 24, "开始生成");
         forceStart.iconPath = Icons.PLAY;
         forceStart.onPress = this::doStart;
+        startBtn = forceStart;
         widgets.add(forceStart);
         Widget.Button pause = new Widget.Button(bx, by += pitch, bw, 24, "暂停生成");
         pause.iconPath = Icons.PAUSE;
-        pause.onPress = () -> { CommandRunner.send(cs() + " pause"); toast("已发送暂停"); };
+        pause.onPress = () -> sendTaskAction("pause", "已发送暂停");
+        taskButtons.add(pause);
         widgets.add(pause);
         Widget.Button resume = new Widget.Button(bx, by += pitch, bw, 24, "继续生成");
         resume.iconPath = Icons.PLAY;
-        resume.onPress = () -> { CommandRunner.send(cs() + " continue"); toast("已发送继续"); };
+        resume.onPress = () -> sendTaskAction("continue", "已发送继续");
+        taskButtons.add(resume);
         widgets.add(resume);
         Widget.Button cancel = new Widget.Button(bx, by += pitch, bw, 24, "取消生成");
         cancel.iconPath = Icons.STOP;
         cancel.textColor = Theme.DANGER;
         cancel.onPress = () -> {
-            CommandRunner.send(cs() + " cancel");
-            toast("已发送取消；服务端还要一次确认，请点下面的「确认取消」");
+            if (CommandRunner.requestCancel(PanelState.world))
+                toast(modeText("请在聊天栏核对取消提示，再确认。", "Check the cancellation prompt in chat before confirming."));
+            else toast(modeText("当前不能取消任务", "Cancel is unavailable."));
         };
         widgets.add(cancel);
-        // 服务端收到 /cs cancel 后仍要 /cs confirm 才算数，所以单独给一个确认键
-        Widget.Button confirmCancel = new Widget.Button(bx, by += pitch, bw, 24, "确认取消（/cs confirm）");
-        confirmCancel.iconPath = Icons.STOP;
-        confirmCancel.textColor = Theme.DANGER;
-        confirmCancel.onPress = () -> {
-            CommandRunner.send(cs() + " confirm");
-            toast("已发送 /cs confirm，取消已确认");
-        };
-        widgets.add(confirmCancel);
+        taskButtons.add(cancel);
+        Widget.Label hint = new Widget.Label(bx, (by += pitch) + 2,
+                modeText("仅按最新取消提示手动确认", "Confirm manually only after a cancel prompt"), false);
+        hint.colorOverride = Theme.INK_SOFT;
+        widgets.add(hint);
         Widget.Button prog = new Widget.Button(bx, by += pitch, bw, 24, "刷新进度");
         prog.iconPath = Icons.REFRESH;
-        prog.onPress = () -> { CommandRunner.send(cs() + " progress"); toast("已请求最新进度"); };
+        prog.onPress = () -> {
+            if (CommandRunner.send(CommandBuilder.command("progress"))) toast("已请求最新进度");
+        };
+        taskButtons.add(prog);
         widgets.add(prog);
         Widget.Button clear = new Widget.Button(bx, by += pitch, bw, 24, "标记为已结束");
         clear.stone = true;
         clear.onPress = () -> {
-            PanelState.clearTask();
+            if (PrereqStatus.usesDimensionIds()) ChunkyTasks.clearSelected();
+            else PanelState.clearTask();
             toast("本地状态已清零（不影响服务端任务）");
         };
         widgets.add(clear);
 
-        // 原来这里的“总进度条 + 百分比”和上面的总进度卡片重复，已按要求删掉，改放两条说明。
-        Widget.Label tip1 = new Widget.Label(bx, 296, "面板只显示进度，不会自己开始生成。", false);
-        tip1.colorOverride = Theme.INK_SOFT;
-        widgets.add(tip1);
-        Widget.Label tip2 = new Widget.Label(bx, 310, "前置回「没有在运行的任务」时，", false);
-        tip2.colorOverride = Theme.INK_SOFT;
-        widgets.add(tip2);
-        Widget.Label tip3 = new Widget.Label(bx, 322, "任务会自动标记为已完成。", false);
-        tip3.colorOverride = Theme.INK_SOFT;
-        widgets.add(tip3);
+        if (PrereqStatus.usesDimensionIds()) addDimensionPicker(bx, 296, bw, () -> {});
+        widgets.add(new Widget.Label(bx, 330, modeText("没有运行任务不代表已完成。", "No running tasks does not mean completed."), false));
     }
 
     // ---- 清理页 ----
+    private static boolean trimAvailable() {
+        return PrereqStatus.supports("trim") && (!PrereqStatus.usesDimensionIds() || PrereqStatus.supports("confirm"));
+    }
+
     private void buildTrim() {
+        boolean directTrim = PrereqStatus.usesDimensionIds();
+        shownTrimAvailable = trimAvailable();
+        if (!shownTrimAvailable) {
+            widgets.add(new Widget.Label(28, 76, modeText("当前连接不能清理区块。", "Trim is unavailable on this connection."), false));
+            if (directTrim) widgets.add(new Widget.Label(28, 94,
+                    modeText("请确认服务器提供清理和确认指令，并给你的账号管理权限。",
+                            "Check that the server provides trim and confirm and that you have permission."), false));
+            return;
+        }
+        if (directTrim) PanelState.trimConfirmed = false;
         int x0 = 28, w0 = 300;
         Widget.Label warn = new Widget.Label(x0, 76, "清理（trim）会删除所选范围外的区块，不能撤销。", false);
         warn.colorOverride = Theme.DANGER;
         widgets.add(warn);
-        widgets.add(new Widget.Label(x0, 90, "确认世界、中心与半径无误后再执行。", false));
+        widgets.add(new Widget.Label(x0, 90, directTrim
+                ? modeText("请先备份存档，清理结束后完全重启游戏或服务器。", "Back up your world first. Fully restart the game or server after trimming.")
+                : "确认世界、中心与半径无误后再执行。", false));
 
         int y = 108;
-        widgets.add(new Widget.Label(x0, y, "世界名", false));
-        Widget.Field wf = Widget.Field.str(x0, y + 11, w0, 16, PanelState.world);
-        wf.onChanged = () -> { PanelState.world = wf.value; onTrimParamChange(); };
-        widgets.add(wf);
+        if (PrereqStatus.usesDimensionIds()) addDimensionPicker(x0, y, w0, this::onTrimParamChange);
+        else {
+            widgets.add(new Widget.Label(x0, y, "世界名", false));
+            Widget.Field wf = Widget.Field.str(x0, y + 11, w0, 16, PanelState.world);
+            wf.onChanged = () -> { PanelState.world = wf.value; onTrimParamChange(); };
+            widgets.add(wf);
+        }
 
         y += 30;
         widgets.add(new Widget.Label(x0, y, "按什么形状清理", false));
         Widget.Cycle shape = new Widget.Cycle(x0, y + 11, w0, 16, "",
-                SHAPES, SHAPE_NAMES, Math.max(0, SHAPES.indexOf(PanelState.shape)));
+                CommandBuilder.shapes(), SHAPE_NAMES.subList(0, CommandBuilder.shapes().size()),
+                Math.max(0, CommandBuilder.shapes().indexOf(PanelState.shape)));
         shape.onChange = i -> { PanelState.shape = shape.value(); onTrimParamChange(); };
         widgets.add(shape);
 
         y += 30;
-        widgets.add(new Widget.Label(x0, y, "保留范围的中心（范围以内保留）", false));
-        Widget.Cycle center = new Widget.Cycle(x0, y + 11, w0, 16, "",
-                CENTERS, CENTER_NAMES, Math.max(0, CENTERS.indexOf(PanelState.centerMode)));
-        center.onChange = i -> { PanelState.centerMode = center.value(); onTrimParamChange(); };
-        widgets.add(center);
-
-        y += 30;
-        widgets.add(new Widget.Label(x0, y, "中心坐标 X / Z（选“指定坐标”时生效）", false));
+        if (!directTrim) {
+            widgets.add(new Widget.Label(x0, y, "保留范围的中心（范围以内保留）", false));
+            Widget.Cycle center = new Widget.Cycle(x0, y + 11, w0, 16, "",
+                    CENTERS, CENTER_NAMES, Math.max(0, CENTERS.indexOf(PanelState.centerMode)));
+            center.onChange = i -> { PanelState.centerMode = center.value(); onTrimParamChange(); };
+            widgets.add(center);
+            y += 30;
+        }
+        widgets.add(new Widget.Label(x0, y, directTrim
+                ? modeText("保留范围的中心坐标 X / Z", "Center coordinates X / Z of the area to keep")
+                : "中心坐标 X / Z（选“指定坐标”时生效）", false));
         Widget.Field xf = Widget.Field.num(x0, y + 11, 146, 16, PanelState.centerX, -30000000, 30000000);
         xf.onChanged = () -> { PanelState.centerX = xf.valid() ? (int) xf.longValue() : 30_000_001; onTrimParamChange(); };
         widgets.add(xf);
@@ -976,7 +979,9 @@ public class PanelScreen extends Screen {
         y += 30;
         // （报告 P1-1/P1-2）清理与生成对同一形状用同一套半径语义：
         // 星形必填、椭圆选填；buildTrimSelection() 通过 radiusLine() 一并发给服务端。
-        widgets.add(new Widget.Label(x0, y, "保留半径 / 第二半径（区块，星形必填、椭圆选填）", false));
+        widgets.add(new Widget.Label(x0, y, PrereqStatus.usesDimensionIds()
+                ? modeText("保留半径（方块）· 椭圆和矩形可设第二半径", "Keep radius (blocks) · second radius for ellipse and rectangle")
+                : "保留半径 / 第二半径（区块，星形必填、椭圆选填）", false));
         Widget.Field rf = Widget.Field.num(x0, y + 11, 146, 16, PanelState.radius, 1, 1000000);
         rf.onChanged = () -> { PanelState.radius = rf.valid() ? (int) rf.longValue() : 0; onTrimParamChange(); };
         widgets.add(rf);
@@ -985,12 +990,15 @@ public class PanelScreen extends Screen {
         widgets.add(r2);
 
         y += 32;
-        Widget.Toggle confirm = new Widget.Toggle(x0, y, 300, 16, "我确认要清理", PanelState.trimConfirmed);
+        Widget.Toggle confirm = new Widget.Toggle(x0, y, 300, 16, directTrim
+                ? modeText("已备份并核对要保留的范围", "I backed up and checked the area to keep")
+                : "我确认要清理", PanelState.trimConfirmed);
         widgets.add(confirm);
         trimConfirmToggle = confirm;
 
         y += 24;
-        Widget.Button run = new Widget.Button(x0, y, 300, 22, "执行清理");
+        Widget.Button run = new Widget.Button(x0, y, 300, 22, directTrim
+                ? modeText("请求清理（还需聊天确认）", "Request trim (confirm in chat)") : "执行清理");
         run.iconPath = Icons.TRIM;
         run.textColor = Theme.DANGER;
         run.active = PanelState.trimConfirmed && !CommandRunner.isTrimPending();
@@ -998,6 +1006,11 @@ public class PanelScreen extends Screen {
         run.onPress = this::doTrim;
         widgets.add(run);
         trimRunBtn = run;
+
+        if (directTrim) {
+            buildDirectTrimInstructions();
+            return;
+        }
 
         // 发出范围设置后的那 3 秒里，"我确认要清理" 已经被作废、执行按钮也灰了，
         // 以前只能靠改一个参数才会中止（onTrimParamChange）。给一个明确的悔棋按钮：
@@ -1037,6 +1050,27 @@ public class PanelScreen extends Screen {
         rebuildTrimPreview();
     }
 
+    private void buildDirectTrimInstructions() {
+        int x = 344, w = VW - 28 - x;
+        widgets.add(new Widget.Label(x, 108, modeText("清理请求预览", "Trim request preview"), false));
+        trimTa = new Widget.ScrollText(x, 122, w, 44);
+        widgets.add(trimTa);
+        widgets.add(new Widget.Label(x, 180, modeText("1. 发送请求后，按 Esc 回游戏查看聊天。",
+                "1. After requesting trim, press Esc and check chat."), false));
+        widgets.add(new Widget.Label(x, 195, modeText("2. 核对清理提示，确认无误才手动输入：",
+                "2. Verify the trim prompt, then manually enter:"), false));
+        Widget.Label command = new Widget.Label(x, 211, "/" + CommandBuilder.command("confirm"), false);
+        command.colorOverride = Theme.DANGER;
+        widgets.add(command);
+        widgets.add(new Widget.Label(x, 230, modeText("提示不对或没收到？不要确认。",
+                "Wrong prompt or no prompt? Do not confirm."), false));
+        widgets.add(new Widget.Label(x, 245, modeText("改表单不会撤销已发给服务器的请求。",
+                "Editing the form does not withdraw a sent request."), false));
+        widgets.add(new Widget.Label(x, 260, modeText("清理结果看聊天或面板日志。",
+                "See chat or the panel log for the result."), false));
+        rebuildTrimPreview();
+    }
+
     /** 改了任何一个清理参数，旧的“我确认要清理”立即作废（防止带着旧勾选误删）。 */
     private void onTrimParamChange() {
         PanelState.trimConfirmed = false;
@@ -1052,6 +1086,21 @@ public class PanelScreen extends Screen {
     private void doTrim() {
         if (!PanelState.trimConfirmed) { toast("请先勾选确认"); return; }
         if (CommandRunner.isTrimPending()) { toast("上一次清理仍在等服务端确认"); return; }
+        if (PrereqStatus.usesDimensionIds()) {
+            if (CommandBuilder.buildDimensionTrimRequest() == null) {
+                toast(modeText("请检查维度、中心坐标和保留半径。", "Check the dimension, center coordinates and keep radius."));
+                return;
+            }
+            if (!CommandRunner.requestDimensionTrim()) {
+                toast(modeText("未发送清理请求，请检查权限或等生成指令处理完。",
+                        "Trim request not sent. Check permissions or wait for the start request."));
+                return;
+            }
+            onTrimParamChange();
+            toast(modeText("已发请求，请按 Esc 回游戏核对服务器提示。",
+                    "Request sent. Press Esc and verify the server prompt in chat."));
+            return;
+        }
         // 破坏性操作，先过清理专用校验（报告 P1-1：不再复用生成页 validate()，
         // 免得"星形需要第二半径"这类生成页规则拦住清理，且提示指向当前页存在的输入框）
         List<String> problems = CommandBuilder.validateTrim();
@@ -1060,32 +1109,11 @@ public class PanelScreen extends Screen {
             PanelState.log(PanelState.Level.WARN, "清理校验未通过：" + String.join("；", problems));
             return;
         }
-        if (!PrereqStatus.prereqOk() && !PanelState.forceIgnorePrereq) {
-            if (PrereqStatus.commandTreeSynced && !PrereqStatus.commandTreeSeen) {
-                toast("服务端没下发 /cs 指令：可能没装前置，也可能你这个账号没有管理员权限；确认无误可勾选“忽略前置检测”");
-            } else {
-                toast("没检测到 Chunksmith 前置");
-            }
+        if (!PrereqStatus.supports("trim")) return;
+        String missing = PrereqStatus.missingSubcommands(true);
+        if (missing != null) {
+            toast("服务端命令树里缺少：" + missing);
             return;
-        }
-        // 权限预检先做：命令树是按权限过滤的，非管理员根本看不到 /cs start、/cs trim，
-        // 以前先查“缺少子命令”会让人看到“服务端命令树里缺少：/cs start”，
-        // 明明是没权限，却像前置装坏了。这是安全检查，只能由"跳过安全预检"绕过（报告 P1-4）。
-        if (!PrereqStatus.isOperator() && !PanelState.forceIgnoreSafety) {
-            toast("当前权限不足（需要管理员）。若确认自己是管理端，可在生成页勾选独立的“跳过安全预检”。");
-            PanelState.log(PanelState.Level.WARN, "权限预检未通过，清理已阻止。");
-            return;
-        }
-        // 命令树检查：归"忽略前置检测"管（前置误报时可绕），但绕开要给明确警告（报告 P1-4）。
-        // 清理只看 world / trim / radius / center——不拿生成页的 start 卡人。
-        if (!PanelState.forceIgnorePrereq) {
-            String missing = PrereqStatus.missingSubcommandsForTrim();
-            if (missing != null) {
-                toast("服务端命令树里缺少：" + missing);
-                return;
-            }
-        } else if (PrereqStatus.commandTreeSeen) {
-            PanelState.log(PanelState.Level.WARN, "已勾选忽略前置检测：跳过了命令树对 trim 的检查，服务端若不支持会自行拒绝。");
         }
         // 两阶段：先发范围设置，服务端没报错才自动补发 /cs trim
         if (!CommandRunner.beginTrimSequence(CommandBuilder.buildTrimSelection())) {
@@ -1103,6 +1131,13 @@ public class PanelScreen extends Screen {
 
     private void rebuildTrimPreview() {
         if (trimTa == null) return;
+        if (PrereqStatus.usesDimensionIds()) {
+            String request = CommandBuilder.buildDimensionTrimRequest();
+            trimTa.setLines(List.of(new Widget.Line(request == null
+                    ? modeText("请填写有效的保留范围。", "Enter a valid area to keep.")
+                    : "/" + request, request == null ? Theme.DANGER : 0xFFE8D9AE)));
+            return;
+        }
         List<Widget.Line> out = new ArrayList<>();
         // 这个框里既有指令原文（不能动），也有面板自己写的分隔说明（要跟着语言翻），
         // 所以说明行在生成时就翻好，框本身保持“不翻译”。
@@ -1209,7 +1244,7 @@ public class PanelScreen extends Screen {
     }
 
     private void pullHeatmap() {
-        if (!PrereqStatus.prereqOk() && !PrereqStatus.localPresent()) {
+        if (!PrereqStatus.identified()) {
             // 热力图是本模组自己读存档，不一定需要前置，这里只提醒一句
             PanelState.log(PanelState.Level.WARN, "前置缺失，但热力图仍会尝试读取本地/服务端存档。");
         }
@@ -1278,18 +1313,13 @@ public class PanelScreen extends Screen {
         int x0 = 28, w0 = 280;
         widgets.add(new Widget.Label(x0, 76, "面板选项", true));
 
-        // ---- 面板语言：中文 / English ----
-        // 选项名故意不进翻译表，所以中文界面显示「中文」、英文界面也显示「中文」，
-        // 是语言选择器该有的样子（自己翻自己就没法选了）。
+        // 中文和 English 的名称在两种界面里都保持原样。
+        List<String> languageModes = List.of(Lang.AUTO, Lang.ZH, Lang.EN);
         Widget.Cycle langCy = new Widget.Cycle(x0, 94, w0, 16, "面板语言  ",
-                java.util.List.of(Lang.ZH, Lang.EN),
-                java.util.List.of("中文", "English"),
-                Lang.english() ? 1 : 0);
+                languageModes, List.of("跟随游戏", "中文", "English"),
+                languageModes.indexOf(Settings.languageMode()));
         langCy.onChange = i -> {
-            Settings.language = i == 1 ? Lang.EN : Lang.ZH;
-            Settings.languageChosen = true;
-            Settings.save();
-            Lang.invalidate();      // 缓存里全是旧语言的结果，必须清
+            Settings.chooseLanguage(languageModes.get(i), Minecraft.getInstance().getLanguageManager().getSelected());
             buildChrome();          // 底栏、标签条的文字也要跟着换
             buildTab();
             toast("面板语言已切换");
@@ -1359,7 +1389,7 @@ public class PanelScreen extends Screen {
         repo.stone = true;
         repo.onPress = () -> {
             try {
-                Util.getPlatform().openUri("https://github.com/BarryAlen777/Chunksmith_modern_gui");
+                Util.getPlatform().openUri("https://github.com/BarryAlen777/Chunky_modern_gui");
             } catch (Throwable t) {
                 toast("打不开链接：" + t.getMessage());
             }
@@ -1367,6 +1397,11 @@ public class PanelScreen extends Screen {
         widgets.add(repo);
 
         int xR = 340, wR = VW - 28 - xR;
+        if (PrereqStatus.backend != PrereqStatus.Backend.CHUNKSMITH) {
+            if (PrereqStatus.isChunky()) widgets.add(new Widget.Label(xR, 76,
+                    modeText("Chunky 不使用 Chunksmith 的设置备份。", "Chunky does not use Chunksmith setting backups."), false));
+            return;
+        }
         widgets.add(new Widget.Label(xR, 76, "/cs set 改动备份（可回滚）", true));
         setsTa = new Widget.ScrollText(xR, 94, wR, 176);
         widgets.add(setsTa);
@@ -1401,8 +1436,12 @@ public class PanelScreen extends Screen {
 
     private void updateDynamic() {
         long now = System.currentTimeMillis();
+        for (int i = 0; i < taskButtons.size(); i++) taskButtons.get(i).active = PrereqStatus.supports(TASK_COMMANDS.get(i));
+        if (startBtn != null) startBtn.active = PrereqStatus.supports("start")
+                && !CommandRunner.isStartPending() && !CommandRunner.isTrimPending();
         if (playPauseBtn != null) {
             boolean running = PanelState.task == PanelState.Task.RUNNING;
+            playPauseBtn.active = PrereqStatus.supports(running ? "pause" : "continue");
             playPauseBtn.iconPath = running ? Icons.PAUSE : Icons.PLAY;
             if (playPauseHint != null) playPauseHint.text = running ? "暂停" : "继续";
         }
@@ -1434,7 +1473,8 @@ public class PanelScreen extends Screen {
         if (heatRadiusLb != null) heatRadiusLb.text = Settings.heatmapRadius + " 区块";
 
         // 清理第一阶段还在等服务端确认时禁用“执行清理”
-        if (trimRunBtn != null) trimRunBtn.active = PanelState.trimConfirmed && !CommandRunner.isTrimPending();
+        if (trimRunBtn != null) trimRunBtn.active = PanelState.trimConfirmed && !CommandRunner.isTrimPending()
+                && (!PrereqStatus.isChunky() || !CommandRunner.isStartPending());
         // 只有确认窗口内（pendingTrim 非空）“取消待执行的清理”才可点
         if (trimCancelBtn != null) trimCancelBtn.active = CommandRunner.isTrimPending();
 
@@ -1521,16 +1561,11 @@ public class PanelScreen extends Screen {
 
     // ==================== 工具 ====================
 
-    private static String cs() {
-        return PrereqStatus.rootCommand == null ? "cs" : PrereqStatus.rootCommand;
-    }
+    private static String cs() { return PrereqStatus.rootCommand; }
 
-    private static String permText() {
-        return switch (PrereqStatus.perm) {
-            case OPERATOR -> "管理员";
-            case READONLY -> "只读";
-            default -> "未知";
-        };
+    private void sendTaskAction(String sub, String message) {
+        if (PrereqStatus.usesDimensionIds() && !CommandBuilder.validWorld(PanelState.world)) return;
+        if (CommandRunner.send(CommandBuilder.taskCommand(sub, PanelState.world))) toast(message);
     }
 
     private static String taskText(PanelState.Task t) {
@@ -1538,6 +1573,7 @@ public class PanelScreen extends Screen {
             case RUNNING -> "正在生成";
             case PAUSED -> "已暂停";
             case DONE -> "已完成";
+            case STOPPED -> modeText("未在运行（结果未确认）", "Not running (outcome unknown)");
             default -> "空闲（没有正在跑的任务）";
         };
     }

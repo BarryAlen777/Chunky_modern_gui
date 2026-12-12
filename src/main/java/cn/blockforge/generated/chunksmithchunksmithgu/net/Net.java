@@ -2,15 +2,16 @@ package cn.blockforge.generated.chunksmithchunksmithgu.net;
 
 import cn.blockforge.generated.chunksmithchunksmithgu.ChunkSmithGuiMod;
 import cn.blockforge.generated.chunksmithchunksmithgu.PanelState;
-import cn.blockforge.generated.chunksmithchunksmithgu.PrereqStatus;
 import net.minecraft.network.FriendlyByteBuf;
 import net.minecraft.resources.ResourceKey;
 import net.minecraft.resources.ResourceLocation;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.level.Level;
+import net.minecraft.world.level.dimension.DimensionType;
 import net.minecraft.world.level.storage.LevelResource;
 import net.minecraftforge.eventbus.api.IEventBus;
+import net.minecraftforge.network.NetworkDirection;
 import net.minecraftforge.network.NetworkEvent;
 import net.minecraftforge.network.NetworkRegistry;
 import net.minecraftforge.network.PacketDistributor;
@@ -23,7 +24,7 @@ import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
-import java.util.Locale;
+import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
@@ -66,10 +67,10 @@ public final class Net {
 
     public static void register(IEventBus modBus) {
         int i = 0;
-        CHANNEL.registerMessage(i++, HandshakeC2S.class, HandshakeC2S::encode, HandshakeC2S::decode, Net::handleHandshake);
-        CHANNEL.registerMessage(i++, HandshakeS2C.class, HandshakeS2C::encode, HandshakeS2C::decode, Net::handleHandshakeResp);
-        CHANNEL.registerMessage(i++, HeatmapC2S.class, HeatmapC2S::encode, HeatmapC2S::decode, Net::handleHeatmap);
-        CHANNEL.registerMessage(i++, HeatmapS2C.class, HeatmapS2C::encode, HeatmapS2C::decode, Net::handleHeatmapResp);
+        CHANNEL.registerMessage(i++, HandshakeC2S.class, HandshakeC2S::encode, HandshakeC2S::decode, Net::handleHandshake, Optional.of(NetworkDirection.PLAY_TO_SERVER));
+        CHANNEL.registerMessage(i++, HandshakeS2C.class, HandshakeS2C::encode, HandshakeS2C::decode, Net::handleHandshakeResp, Optional.of(NetworkDirection.PLAY_TO_CLIENT));
+        CHANNEL.registerMessage(i++, HeatmapC2S.class, HeatmapC2S::encode, HeatmapC2S::decode, Net::handleHeatmap, Optional.of(NetworkDirection.PLAY_TO_SERVER));
+        CHANNEL.registerMessage(i++, HeatmapS2C.class, HeatmapS2C::encode, HeatmapS2C::decode, Net::handleHeatmapResp, Optional.of(NetworkDirection.PLAY_TO_CLIENT));
     }
 
     // ==================== 握手 ====================
@@ -137,23 +138,8 @@ public final class Net {
     private static void handleHandshakeResp(HandshakeS2C m, Supplier<NetworkEvent.Context> ctx) {
         NetworkEvent.Context c = ctx.get();
         c.enqueueWork(() -> {
-            serverWorlds = m.worlds;
-            if (m.prereqId != null) {
-                PrereqStatus.serverVersion = m.prereqVersion;
-                if (PrereqStatus.localModId == null) {
-                    // 服务端有、客户端没有：以服务端信息为准
-                    PrereqStatus.localModId = m.prereqId;
-                    PrereqStatus.localModName = m.prereqId;
-                    PrereqStatus.localVersion = m.prereqVersion;
-                }
-                PrereqStatus.serverRejected = false;
-            } else {
-                PrereqStatus.serverVersion = null;
-                // 服务端明确说没装前置：多人下 prereqOk() 由命令树/本地兜底的
-                // isSingleplayer 分支挡住（见 PrereqStatus.computePrereqOk），
-                // 这里不写本地字段（Net 是双端类，不碰客户端状态）。
-            }
-            PrereqStatus.invalidateOkCache();
+            // 保留旧握手包格式；当前面板从 Forge 登录信息判断前置，不使用握手里的单个 ID。
+            if (c.getNetworkManager().isConnected()) serverWorlds = List.copyOf(m.worlds);
         });
         c.setPacketHandled(true);
     }
@@ -171,9 +157,6 @@ public final class Net {
         static HeatmapC2S decode(FriendlyByteBuf b) {
             int id = b.readVarInt();
             String d = b.readUtf(128);
-            if (d.contains("..") || d.contains("/") || d.contains("\\")) {
-                throw new IllegalArgumentException("bad dimension id");   // 拒绝路径穿越
-            }
             int cx = b.readVarInt();
             int cz = b.readVarInt();
             int half = b.readVarInt();
@@ -293,9 +276,9 @@ public final class Net {
                 try {
                     ScanResult r = scanRegions(server, dim, m.cx, m.cz, m.half);
                     reply = new HeatmapS2C(m.requestId, dim, m.cx, m.cz, m.half, r.rx, r.rz, r.bits);
-                } catch (Throwable t) {
-                    reply = new HeatmapS2C(m.requestId, dim, m.cx, m.cz, m.half,
-                            new int[0], new int[0], new byte[0][], "扫描失败: " + t);
+                } catch (RuntimeException e) {
+                    // 不把服务端文件路径或超长异常文本发给客户端。
+                    reply = deny(m, "扫描失败，请检查服务端存档目录");
                 }
                 // 回包切回服务端主线程发（SimpleChannel 的 reply 上下文不保证跨线程安全）
                 final HeatmapS2C payload = reply;
@@ -315,9 +298,8 @@ public final class Net {
     /** 在服务器真实维度里找 dim；找不到返回 null（拒绝任意字符串拼路径）。 */
     private static ResourceKey<Level> resolveLevel(MinecraftServer server, String dim) {
         if (dim == null) return null;
-        String want = dim.toLowerCase(Locale.ROOT);
         for (ResourceKey<Level> k : server.levelKeys()) {
-            if (k.location().toString().toLowerCase(Locale.ROOT).equals(want)) return k;
+            if (k.location().toString().equals(dim)) return k;
         }
         return null;
     }
@@ -372,34 +354,19 @@ public final class Net {
         }
     }
 
-    /**
-     * 找到维度对应的存档目录，兼容 1.20 的 dimensions/ 路径和旧版回退路径。
-     *
-     * <p>dim 必须是 {@link #resolveLevel} 已经在服务端维度里验证过的字符串，
-     * 这里再兜底拒一次路径穿越字符，防止别处直接调用拼出越界路径。</p>
-     */
-    static Path dimensionRoot(MinecraftServer server, String dim) {
-        Path root = server.getWorldPath(LevelResource.ROOT).normalize();
-        String d = dim == null ? "minecraft:overworld" : dim.toLowerCase(Locale.ROOT);
-        if (d.contains("..") || d.contains("/") || d.contains("\\")) {
-            return root;   // 宁可回主世界，也绝不拼接可疑路径
-        }
-        if (d.equals("minecraft:overworld") || d.endsWith(":overworld")) return root;
-        if (d.equals("minecraft:the_nether") || d.endsWith(":the_nether")) return root.resolve("DIM-1");
-        if (d.equals("minecraft:the_end") || d.endsWith(":the_end")) return root.resolve("DIM1");
-        int colon = d.indexOf(':');
-        String namespace = colon >= 0 ? d.substring(0, colon) : "minecraft";
-        String path = colon >= 0 ? d.substring(colon + 1) : d;
-        Path modern = root.resolve("dimensions").resolve(namespace).resolve(path);
-        if (Files.isDirectory(modern.resolve("region")) || !Files.exists(root.resolve("DIM_" + namespace + "_" + path))) {
-            return modern;
-        }
-        return root.resolve("DIM_" + namespace + "_" + path);
+    /** 只扫描真实维度，使用游戏自己的存档路径规则。 */
+    static Path dimensionRoot(MinecraftServer server, ResourceKey<Level> key) {
+        Path root = server.getWorldPath(LevelResource.ROOT).toAbsolutePath().normalize();
+        Path path = DimensionType.getStorageFolder(key, root).normalize();
+        if (!path.startsWith(root)) throw new IllegalArgumentException("invalid dimension folder");
+        return path;
     }
 
     static ScanResult scanRegions(MinecraftServer server, String dim, int cx, int cz, int half) {
         half = Math.max(16, Math.min(half, 256)); // 钳制窗口：±256 区块以内，包体可控
-        Path dir = dimensionRoot(server, dim).resolve("region");
+        var key = resolveLevel(server, dim);
+        if (key == null) throw new IllegalArgumentException("unknown dimension");
+        Path dir = dimensionRoot(server, key).resolve("region");
         // 扫描上限兜底：即使窗口很大，也只扫有限个 region 文件
         int r0x = Math.floorDiv(cx - half, 32), r1x = Math.floorDiv(cx + half, 32);
         int r0z = Math.floorDiv(cz - half, 32), r1z = Math.floorDiv(cz + half, 32);

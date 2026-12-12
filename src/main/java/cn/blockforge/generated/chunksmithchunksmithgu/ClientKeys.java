@@ -30,6 +30,7 @@ public final class ClientKeys {
         public void onTick(TickEvent.ClientTickEvent e) {
             if (e.phase != TickEvent.Phase.END) return;
             Minecraft mc = Minecraft.getInstance();
+            PrereqStatus.refreshTree();
             if (mc.level == null || mc.player == null) return;
 
             // P 键只在“没有界面打开”时负责【打开】面板；
@@ -51,11 +52,8 @@ public final class ClientKeys {
                 // 焦点在输入框上：这次 P 是打字，不是开关面板，吃掉不开也不关
             }
 
-            // 面板开着才需要的周期工作（关着的时候别每 tick 去抢锁探命令树）
-            if (mc.screen instanceof PanelScreen) {
-                PrereqStatus.refreshTree();
-            }
-            // 两阶段清理的延时驱动（面板可能中途被关掉，这里必须一直转）
+            if (PrereqStatus.usesDimensionIds()) ChunkyTasks.tick();
+            // 面板关闭时也要完成或撤销挂起的操作。
             CommandRunner.tick();
         }
     }

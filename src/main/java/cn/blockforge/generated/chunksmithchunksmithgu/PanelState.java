@@ -31,18 +31,29 @@ public final class PanelState {
     // ---------- 清理页（trim） ----------
     public static volatile boolean trimConfirmed = false;
 
-    // 服务端装了前置但客户端没装时，用户可手动忽略本地检测
-    public static volatile boolean forceIgnorePrereq = false;
+    public static void resetForm(String defaultWorld) {
+        world = defaultWorld;
+        shape = "square";
+        centerMode = "here";
+        centerX = centerZ = radius2 = 0;
+        radius = 500;
+        trimConfirmed = false;
+    }
 
-    /**
-     * 独立的"跳过安全预检"开关（报告 P1-4）：只管绕过权限预检与命令树缺失提示，
-     * 不再让"忽略前置检测"这一个开关顺带把命令白名单（previewSanityCheck）也废掉。
-     * 默认关；两个开关都得用户自己勾，各管各的。
-     */
-    public static volatile boolean forceIgnoreSafety = false;
+    public static void resetSession() {
+        resetForm("world");
+        clearTask();
+        clearLog();
+        sessionErrors = sessionWarnings = 0;
+        lastCommandSentMs = 0;
+        nextHeatRequestId();
+        heat = null;
+        heatRequestSentMs = 0;
+        heatNoServer = false;
+    }
 
     // ---------- 任务状态 ----------
-    public enum Task { NONE, RUNNING, PAUSED, DONE }
+    public enum Task { NONE, RUNNING, PAUSED, DONE, STOPPED }
     public static volatile Task task = Task.NONE;
     public static volatile String taskRawStatus = "";   // 最近一条原始状态文本（解析失败也有东西看）
     public static volatile double percent = -1;         // -1 = 未知

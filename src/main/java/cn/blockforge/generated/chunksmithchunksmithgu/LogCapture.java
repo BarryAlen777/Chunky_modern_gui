@@ -4,6 +4,7 @@ import net.minecraft.client.Minecraft;
 import net.minecraft.client.resources.sounds.SimpleSoundInstance;
 import net.minecraft.network.chat.Component;
 import net.minecraft.sounds.SoundEvents;
+import net.minecraftforge.client.event.ClientChatEvent;
 import net.minecraftforge.client.event.ClientChatReceivedEvent;
 import net.minecraftforge.common.MinecraftForge;
 import net.minecraftforge.eventbus.api.SubscribeEvent;
@@ -128,6 +129,15 @@ public final class LogCapture {
     }
 
     @SubscribeEvent
+    public void onOutgoingChat(ClientChatEvent e) {
+        if (e.getMessage().startsWith("/")) {
+            CommandRunner.observeManualCommand(e.getMessage());
+            CommandRunner.cancelStartPending("玩家在聊天中发送了其他指令");
+            CommandRunner.cancelTrimPending("玩家在聊天中发送了其他指令");
+        }
+    }
+
+    @SubscribeEvent
     public void onChat(ClientChatReceivedEvent e) {
         try {
             // 只处理系统消息。Forge 1.20.1 里系统消息的 sender 不是 null，而是
@@ -145,6 +155,27 @@ public final class LogCapture {
         if (text.isEmpty()) return;
         String lower = text.toLowerCase(Locale.ROOT);
 
+        PrereqStatus.refreshTree();
+        if (!PrereqStatus.identified()) return;
+        boolean fresh = isReplyFresh();
+        if (fresh && (lower.startsWith("[chunky]") || lower.startsWith("[chunksmith]")))
+            CommandRunner.observeReply(lower);
+        boolean ownPrefix = lower.startsWith(PrereqStatus.isChunky() ? "[chunky]" : "[chunksmith]");
+        if (PrereqStatus.usesDimensionIds()) {
+            if (ownPrefix && !CommandRunner.consumeChunkyTrimStart(lower)) {
+                ChunkyTasks.select(PanelState.world);
+                ChunkyTasks.accept(text, PrereqStatus.dimensions());
+            }
+            if (PrereqStatus.isChunky()) {
+                if (fresh || ownPrefix) {
+                    // 清理和取消提示含有 cannot 等词，但不是启动设置失败。
+                    boolean failed = isFailureText(lower) && !lower.contains("/chunky confirm");
+                    if (failed) CommandRunner.failPending();
+                    PanelState.log(failed ? PanelState.Level.ERROR : PanelState.Level.INFO, text);
+                }
+                return;
+            }
+        }
         boolean mine = lower.contains("chunky") || lower.contains("chunksmith") || lower.contains("cs ")
                 || lower.contains("chunk") || lower.contains("区块") || lower.contains("task")
                 || lower.contains("任务") || isReplyFresh();
@@ -161,7 +192,7 @@ public final class LogCapture {
         PanelState.Level lv = PanelState.Level.INFO;
         // 失败/拒绝措辞统一走 FAIL_TERMS：只认 error/failed/exception 那三个词时，
         // “Invalid world.” “World not found.” “You don't have permission.” 会被当成 INFO。
-        boolean failed = isFailureText(lower);
+        boolean failed = isFailureText(lower) && !(ownPrefix && lower.contains("/cs confirm"));
         if (failed) {
             lv = PanelState.Level.ERROR;
         } else if (cancelish || lower.contains("pause") || lower.contains("warn")
@@ -173,19 +204,6 @@ public final class LogCapture {
 
         if (lv == PanelState.Level.ERROR) { PanelState.errors++; PanelState.sessionErrors++; }
         if (lv == PanelState.Level.WARN) { PanelState.warnings++; PanelState.sessionWarnings++; }
-
-        // —— 服务器拒绝识别 ——
-        if (lower.contains("unknown command") || lower.contains("未知命令")) {
-            PrereqStatus.serverRejected = true;
-            PrereqStatus.commandTreeSeen = false;
-            PrereqStatus.invalidateOkCache();
-        }
-        if (isPermissionDenied(lower)) {
-            PrereqStatus.perm = PrereqStatus.Perm.READONLY;
-        } else if (!PrereqStatus.commandTreeSeen && lv != PanelState.Level.ERROR) {
-            // 有任何正常回包说明前置在跑
-            PrereqStatus.serverRejected = false;
-        }
 
         // /cs set 是否真被服务端接受：只有确认回包才写入备份历史（面板自己发过 pending 才算数）。
         // 失败回包和成功回包只差几个词——“Could not set foo to bar.” / “Failed to set foo to bar”
@@ -212,15 +230,19 @@ public final class LogCapture {
         // 还有 “43% of the heap” 这种百分比。它们进日志可以，进进度条就会把三项全带偏。
         boolean progressLine = isProgressLine(lower, text) && !isNoticeLine(lower);
 
-        // 先解析数字，再按结果决定状态机：完成回包不能被后面的百分比再顶回“正在生成”
+        if (PrereqStatus.usesDimensionIds()) {
+            // 现代 Chunksmith 已按维度处理任务回报；设置和诊断仍走原日志。
+            PanelState.log(lv, text);
+            return;
+        }
         parseProgress(lower, text, taskDone, progressLine);
-
-        // 取消完成：服务端已经不跑了，本地要跟着回到空闲，否则面板会一直挂着“正在生成”。
         if (cancelDone) {
             cancelNow();
-        } else if (lv == PanelState.Level.OK && !cancelish && (progressLine || noTask)
-                && (PanelState.task == PanelState.Task.RUNNING || PanelState.task == PanelState.Task.PAUSED)) {
+        } else if (taskDone && progressLine && !failed) {
             completeNow();
+        } else if (noTask && !cancelish && PanelState.task == PanelState.Task.RUNNING) {
+            PanelState.task = PanelState.Task.STOPPED;
+            if (PanelState.startedAtMs > 0) PanelState.elapsedMs = System.currentTimeMillis() - PanelState.startedAtMs;
         }
 
         // 同一行原文别重复刷。限流/背压这类通知不覆盖「原始回包」，

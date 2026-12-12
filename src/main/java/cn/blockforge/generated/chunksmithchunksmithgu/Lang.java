@@ -17,9 +17,10 @@ import java.util.Map;
  *
  * <p>翻译分两步：先查整句，查不到再按词条做“最长优先”的片段替换，
  * 所以拼接文案（"前置 " + 名字 + " 已装"）也能翻出来。所有翻译结果都会缓存，
- * 切语言时清空缓存。语言开关在配置页，存进 {@link Settings#language}。</p>
+ * 切语言时清空缓存。配置页可跟随游戏语言，也可固定使用中文或英文。</p>
  */
 public final class Lang {
+    public static final String AUTO = "auto";
     public static final String ZH = "zh";
     public static final String EN = "en";
 
@@ -45,7 +46,16 @@ public final class Lang {
             菱形|Diamond
             三角形|Triangle
             星形|Star
-            椭圆|Oval
+            椭圆|Ellipse
+            矩形|Rectangle
+            当前连接不能执行预生成指令|Pregeneration commands are unavailable on this connection
+            预生成任务|Pregeneration task
+            请选择服务器上存在的维度|Select a dimension on this server
+            该形状不受当前前置支持|This shape is not supported by the current backend
+            预览中有当前前置不支持的指令：|Unsupported command in preview:
+            预览中有不允许的指令或无效参数：|Disallowed command or invalid arguments in preview:
+            已处理区块|Processed chunks
+            该维度未出现在最新进度列表中|This dimension is absent from the latest progress report
             当前位置|Current position
             世界出生点|World spawn
             指定坐标|Custom coords
@@ -199,6 +209,7 @@ public final class Lang {
             （暂无日志）|(no log yet)
             面板选项|Panel options
             面板语言|Panel language
+            跟随游戏|Follow game
             面板语言已切换|Panel language switched
             完成提示音|Completion sound
             藤蔓角饰|Vine corner decoration
@@ -319,9 +330,20 @@ public final class Lang {
         SEG.sort((a, b) -> b.getKey().length() - a.getKey().length());
     }
 
+    static String normalizeMode(String mode) {
+        return ZH.equals(mode) || EN.equals(mode) ? mode : AUTO;
+    }
+
+    static String resolve(String mode, String gameCode) {
+        String chosen = normalizeMode(mode);
+        if (!AUTO.equals(chosen)) return chosen;
+        if (gameCode == null || gameCode.isBlank()) return ZH;
+        return gameCode.toLowerCase(java.util.Locale.ROOT).startsWith("zh_") ? ZH : EN;
+    }
+
     /** 当前是不是英文面板。 */
     public static boolean english() {
-        return EN.equals(Settings.language);
+        return EN.equals(Settings.language());
     }
 
     /** 切语言后清缓存（语言开关调用）。 */

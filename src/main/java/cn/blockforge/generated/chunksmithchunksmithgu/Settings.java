@@ -25,10 +25,32 @@ public final class Settings {
     public static int uiScalePercent = 100;
     // 面板四角的藤蔓花草装饰
     public static boolean decorations = true;
-    // 面板语言：zh = 中文，en = English（配置页可切，翻译见 Lang）
-    public static String language = Lang.ZH;
-    /** 语言是否由玩家自己选过；没选过就按游戏语言自动定（见 ClientSetup）。 */
-    public static boolean languageChosen = false;
+    // 只保存语言选项，不保存从游戏语言推算出来的结果。
+    private static String languageMode = Lang.AUTO;
+    private static String language = Lang.ZH;
+
+    public static String languageMode() {
+        return languageMode;
+    }
+
+    static String language() {
+        return language;
+    }
+
+    /** 打开面板或切换语言选项时，用客户端当前选中的游戏语言更新显示。 */
+    public static void syncLanguage(String gameCode) {
+        String next = Lang.resolve(languageMode, gameCode);
+        if (!next.equals(language)) {
+            language = next;
+            Lang.invalidate();
+        }
+    }
+
+    public static void chooseLanguage(String mode, String gameCode) {
+        languageMode = Lang.normalizeMode(mode);
+        syncLanguage(gameCode);
+        save();
+    }
 
     private static Path file() {
         return ChunkSmithGuiPaths.ensurePanelDir().resolve("panel-settings.properties");
@@ -51,9 +73,9 @@ public final class Settings {
         try { heatmapRadius = Integer.parseInt(P.getProperty("heatRadius", "128")); } catch (NumberFormatException ignored) { }
         try { uiScalePercent = Integer.parseInt(P.getProperty("uiScale", "100")); } catch (NumberFormatException ignored) { }
         decorations = Boolean.parseBoolean(P.getProperty("decorations", "true"));
-        String lang = P.getProperty("language");
-        languageChosen = Lang.ZH.equals(lang) || Lang.EN.equals(lang);
-        language = languageChosen ? lang : Lang.ZH;
+        // 旧版把自动判断和手动选择都写进了 language，无法区分；升级后先回到跟随游戏。
+        languageMode = Lang.normalizeMode(P.getProperty("languageMode"));
+        syncLanguage(null);
         progressRefreshSec = Math.max(0, Math.min(60, progressRefreshSec));
         heatmapRadius = Math.max(16, Math.min(256, heatmapRadius));
         heatmapRadius = 16 * Math.round(heatmapRadius / 16.0f);
@@ -70,7 +92,8 @@ public final class Settings {
             P.setProperty("heatRadius", String.valueOf(heatmapRadius));
             P.setProperty("uiScale", String.valueOf(uiScalePercent));
             P.setProperty("decorations", String.valueOf(decorations));
-            P.setProperty("language", language);
+            P.remove("language");
+            P.setProperty("languageMode", languageMode);
             try (var writer = Files.newBufferedWriter(file(), StandardCharsets.UTF_8)) {
                 P.store(writer, "ChunkSmith Panel Settings");
             }

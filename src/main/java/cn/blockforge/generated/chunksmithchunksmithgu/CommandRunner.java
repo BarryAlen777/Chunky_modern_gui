@@ -3,7 +3,8 @@ package cn.blockforge.generated.chunksmithchunksmithgu;
 import net.minecraft.client.Minecraft;
 
 import java.util.List;
-import java.util.function.BooleanSupplier;
+import java.util.HashSet;
+import java.util.Set;
 
 /**
  * 指令执行器：统一走玩家聊天指令通道（单人=本城内服，多人=服务器校验权限），
@@ -39,10 +40,96 @@ public final class CommandRunner {
 
     /** 通用“两阶段”挂账：设置已发出，等窗口内无错误再补发 finalCmd。 */
     private static final class PendingSeq {
-        final String finalCmd; final long sentMs; final BooleanSupplier stillValid;
-        PendingSeq(String cmd, BooleanSupplier stillValid) {
-            finalCmd = cmd; sentMs = System.currentTimeMillis(); this.stillValid = stillValid;
+        final String finalCmd;
+        final long sentMs = System.currentTimeMillis();
+        final Set<String> awaiting = new HashSet<>();
+        PendingSeq(List<String> lines, String cmd) {
+            finalCmd = cmd;
+            if (PrereqStatus.usesDimensionIds()) for (String line : lines) {
+                String sub = line.split("\\s+")[1];
+                awaiting.add(sub.equals("spawn") ? "center" : sub);
+            }
         }
+    }
+
+    private static String chunkyTrimWorld;
+    private static long chunkyTrimRequestedAt;
+    private static long chunkyTrimManualConfirmAt;
+
+    private static void clearChunkyTrimTracking() {
+        chunkyTrimWorld = null;
+        chunkyTrimRequestedAt = chunkyTrimManualConfirmAt = 0;
+    }
+
+    public static void resetSession() {
+        if (pendingSet != null && pendingSet.restoreOnFail != null) PanelState.restoreRollback(pendingSet.restoreOnFail);
+        pendingSet = null;
+        pendingTrim = pendingStart = null;
+        clearChunkyTrimTracking();
+    }
+
+    public static boolean requestCancel(String world) {
+        if (pendingStart != null || pendingTrim != null || !PrereqStatus.supports("confirm")) return false;
+        if (PrereqStatus.usesDimensionIds() && !CommandBuilder.validWorld(world)) return false;
+        if (!send(CommandBuilder.taskCommand("cancel", world))) return false;
+        clearChunkyTrimTracking();
+        return true;
+    }
+
+    public static boolean requestDimensionTrim() {
+        PrereqStatus.refreshTree();
+        if (!PanelState.trimConfirmed || !PrereqStatus.supports("confirm") || isStartPending() || isTrimPending()) return false;
+        String request = CommandBuilder.buildDimensionTrimRequest();
+        if (request == null || !send(request, true, true)) return false;
+        chunkyTrimWorld = PanelState.world;
+        chunkyTrimRequestedAt = System.currentTimeMillis();
+        chunkyTrimManualConfirmAt = 0;
+        return true;
+    }
+
+    /** 只识别用户手动发送的确认，用于避免把 Chunky 的清理开始回报显示成生成。 */
+    static void observeManualCommand(String message) {
+        if (chunkyTrimWorld == null) return;
+        if (message.strip().matches("/(?:chunky|chunksmith|cs|cy)\\s+confirm")
+                && System.currentTimeMillis() - chunkyTrimRequestedAt < 60_000) {
+            chunkyTrimManualConfirmAt = System.currentTimeMillis();
+        } else {
+            clearChunkyTrimTracking();
+        }
+    }
+
+    static boolean isChunkyTrimStart(String lower, String world) {
+        if (world == null) return false;
+        int prefixEnd = lower.indexOf(']');
+        if (prefixEnd < 0 || !(lower.startsWith("[chunky]") || lower.startsWith("[chunksmith]"))) return false;
+        String message = lower.substring(prefixEnd + 1).stripLeading();
+        return message.startsWith("task started in " + world + " for ")
+                || message.startsWith("任务开始于模式 " + world + " 以间隔 ")
+                || message.startsWith("在 " + world + " 中，") && message.endsWith("生成任务已开始。");
+    }
+
+    static boolean consumeChunkyTrimStart(String lower) {
+        if (chunkyTrimManualConfirmAt == 0 || System.currentTimeMillis() - chunkyTrimManualConfirmAt >= 10_000
+                || !isChunkyTrimStart(lower, chunkyTrimWorld)) return false;
+        clearChunkyTrimTracking();
+        return true;
+    }
+
+    public static void observeReply(String lower) {
+        if (!PrereqStatus.usesDimensionIds() || pendingStart == null) return;
+        String setting = confirmedSetting(lower, PrereqStatus.isChunky() ? "[chunky]" : "[chunksmith]");
+        if (setting != null) pendingStart.awaiting.remove(setting);
+    }
+
+    static String confirmedSetting(String lower, String prefix) {
+        if (!lower.startsWith(prefix)) return null;
+        String message = lower.substring(prefix.length()).stripLeading();
+        if (message.startsWith("world changed to ") || message.startsWith("世界被改变为")) return "world";
+        if (message.startsWith("shape changed to ") || message.startsWith("预生成形状已更改为")) return "shape";
+        if (message.startsWith("center changed to ") || message.startsWith("预生成中心转移至")) return "center";
+        if (message.startsWith("radius changed to ") || message.startsWith("世界加载半径已更改为")
+                || message.startsWith("radius changed for x to ") || message.startsWith("对 x 的半径已更改为")) return "radius";
+        return null;
     }
 
     /**
@@ -73,12 +160,25 @@ public final class CommandRunner {
     }
 
     private static boolean send(String cmd, boolean logIt) {
+        return send(cmd, logIt, false);
+    }
+
+    static boolean allowsPanelCommand(String sub, boolean dimensionMode, boolean checkedTrimRequest) {
+        return !sub.equals("confirm") && (!sub.equals("trim") || !dimensionMode || checkedTrimRequest);
+    }
+
+    private static boolean send(String cmd, boolean logIt, boolean checkedTrimRequest) {
         Minecraft mc = Minecraft.getInstance();
         if (mc.player == null || mc.getConnection() == null) return false;
-        mc.getConnection().sendCommand(cmd);
-        if (logIt) PanelState.log(PanelState.Level.CMD, "/ " + cmd);
-        PanelState.lastCommandSentMs = System.currentTimeMillis();
+        PrereqStatus.refreshTree();
         String[] parts = cmd.split("\\s+");
+        if (parts.length < 2 || !parts[0].equals(PrereqStatus.rootCommand) || !PrereqStatus.supports(parts[1])) return false;
+        if (checkedTrimRequest && (!PrereqStatus.usesDimensionIds() || !PrereqStatus.supports("confirm"))) return false;
+        if (!allowsPanelCommand(parts[1], PrereqStatus.usesDimensionIds(), checkedTrimRequest)) return false;
+        mc.getConnection().sendCommand(cmd);
+        if (PrereqStatus.usesDimensionIds() && parts[1].equals("progress")) ChunkyTasks.pollSent();
+        if (logIt) PanelState.log(PanelState.Level.CMD, "/" + cmd);
+        PanelState.lastCommandSentMs = System.currentTimeMillis();
         // /cs set —— 不立刻记备份，等服务端 “Set key to value” 确认回包（见 confirmSet）
         if (parts.length >= 4 && parts[0].equals(PrereqStatus.rootCommand) && parts[1].equals("set")) {
             pendingSet = new PendingSet(parts[2], parts[3], false);
@@ -86,7 +186,7 @@ public final class CommandRunner {
         // 粗略状态机：start 后立即进入“运行中”给按钮反馈；
         // pause/continue/cancel 不再乐观改状态——以聊天回包为准（解析器会按
         // “Task paused / running / cancelled” 推进状态），发送失败或被拒不会把 UI 带歪。
-        if (parts.length >= 2) {
+        if (!PrereqStatus.usesDimensionIds()) {
             switch (parts[1]) {
                 case "start", "forcestart" -> {
                     PanelState.task = PanelState.Task.RUNNING;
@@ -111,31 +211,28 @@ public final class CommandRunner {
     public static boolean sendSequence(List<String> lines) {
         Minecraft mc = Minecraft.getInstance();
         if (mc.player == null || mc.getConnection() == null) return false;
-        boolean ok = true;
         for (String l : lines) {
             if (l == null || l.isBlank() || l.trim().startsWith("#")) continue;
-            ok &= send(l.trim());
+            if (!send(l.trim())) return false;
         }
-        return ok;
+        return true;
     }
 
     // ==================== 两阶段序列（trim / start 共用） ====================
 
     /** 发出 trim 的“选范围”部分；服务端没报错才会由 {@link #tick()} 补发真正的 trim。 */
     public static boolean beginTrimSequence(List<String> setupLines) {
-        if (pendingTrim != null || pendingStart != null) return false;   // 上一次操作还在等确认
+        if (PrereqStatus.usesDimensionIds() || !PrereqStatus.supports("trim") || pendingTrim != null || pendingStart != null) return false;
         if (!sendSequence(setupLines)) return false;
-        // 这里不再回读 PanelState.trimConfirmed：面板在发出后就把勾选作废（一次确认只对一次清理有效），
-        // 要中止第二阶段走 cancelTrimPending（改参数 / 服务端报错都会调）。
-        pendingTrim = new PendingSeq(PrereqStatus.rootCommand + " trim", () -> true);
+        pendingTrim = new PendingSeq(setupLines, CommandBuilder.trimCommand());
         return true;
     }
 
     /** 发出 start 的“选范围”部分；服务端没报错才补发启动指令（报告 P1-6）。 */
     public static boolean beginStartSequence(List<String> setupLines, String finalCmd) {
-        if (pendingTrim != null || pendingStart != null) return false;
+        if (!PrereqStatus.supports("start") || pendingTrim != null || pendingStart != null) return false;
         if (!sendSequence(setupLines)) return false;
-        pendingStart = new PendingSeq(finalCmd, () -> true);
+        pendingStart = new PendingSeq(setupLines, finalCmd);
         return true;
     }
 
@@ -198,8 +295,8 @@ public final class CommandRunner {
         if (System.currentTimeMillis() - p.sentMs < TRIM_DELAY_MS) return;
         // 先摘对应的挂账，避免重入
         if (p == pendingTrim) pendingTrim = null; else pendingStart = null;
-        if (!p.stillValid.getAsBoolean()) {
-            PanelState.log(PanelState.Level.WARN, what + "已中止：确认状态已失效");
+        if (!p.awaiting.isEmpty()) {
+            PanelState.log(PanelState.Level.WARN, "未收到前置模组的范围确认，未启动：" + String.join(", ", p.awaiting));
             return;
         }
         Minecraft mc = Minecraft.getInstance();
@@ -207,8 +304,8 @@ public final class CommandRunner {
             PanelState.log(PanelState.Level.WARN, what + "已中止：连接已断开");
             return;
         }
-        PanelState.log(PanelState.Level.INFO, "范围设置未被服务端拒绝，补发 " + p.finalCmd);
-        send(p.finalCmd);
+        if (send(p.finalCmd)) PanelState.log(PanelState.Level.INFO, "范围设置未被服务端拒绝，已发送 " + p.finalCmd);
+        else PanelState.log(PanelState.Level.WARN, what + "已中止：指令当前不可用");
     }
 
     // ==================== set 备份确认 ====================
@@ -216,11 +313,7 @@ public final class CommandRunner {
     /** 面板“回滚”专用：发 cs set 恢复旧值，但确认成功后不再记新备份（记录已弹出）。
      *  popped 是刚从历史里弹出的记录：服务端明确报错或确认超时都会放回去（重复回滚无害）。 */
     public static boolean sendRollbackSet(String key, String value, PanelState.SetRec popped) {
-        Minecraft mc = Minecraft.getInstance();
-        if (mc.player == null || mc.getConnection() == null) return false;
-        mc.getConnection().sendCommand(PrereqStatus.rootCommand + " set " + key + " " + value);
-        PanelState.log(PanelState.Level.CMD, "/ " + PrereqStatus.rootCommand + " set " + key + " " + value);
-        PanelState.lastCommandSentMs = System.currentTimeMillis();
+        if (PrereqStatus.isChunky() || !send(CommandBuilder.command("set " + key + " " + value))) return false;
         pendingSet = new PendingSet(key, value, true);
         pendingSet.restoreOnFail = popped;
         return true;

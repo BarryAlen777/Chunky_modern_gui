@@ -1,21 +1,21 @@
 modLoader="javafml"
 loaderVersion="[47,)"
 license="MIT"
-issueTrackerURL="https://github.com/BarryAlen777/Chunksmith_modern_gui/issues"
+issueTrackerURL="https://github.com/BarryAlen777/Chunky_modern_gui/issues"
 [[mods]]
 modId="${mod_id}"
 version="${mod_version}"
 displayName="${mod_name}"
 authors="BarryAlen777"
-displayURL="https://github.com/BarryAlen777/Chunksmith_modern_gui"
+displayURL="https://github.com/BarryAlen777/Chunky_modern_gui"
 logoFile="logo.png"
 # 面板是可选网络功能：服务端没装本模组时通道缺席而不是拒握手，
 # 服务器列表也不按本模组的版本匹配拦人
 displayTest="IGNORE_ALL_VERSION"
-description='''Chunksmith modern gui —— 为 Chunksmith 前置模组提供现代化图形面板。
+description='''${mod_name} —— 自动适配服务器上的 Chunksmith 或 Chunky（前置模组二选一）。
 
 作者：BarryAlen777
-开源地址：https://github.com/BarryAlen777/Chunksmith_modern_gui'''
+开源地址：https://github.com/BarryAlen777/Chunky_modern_gui'''
 [[dependencies.${mod_id}]]
 modId="forge"
 mandatory=true
@@ -28,10 +28,15 @@ mandatory=true
 versionRange="[${minecraft_version}]"
 ordering="NONE"
 side="BOTH"
-# 前置 Chunksmith 声明为可选依赖：没装时面板照样能开并明确提示，
-# 装了则排在它后面加载，命令树探测更早生效
+# 两种前置都不是面板的硬依赖，由当前服务器决定使用哪一种。
 [[dependencies.${mod_id}]]
 modId="chunksmith"
+mandatory=false
+versionRange="[0,)"
+ordering="AFTER"
+side="BOTH"
+[[dependencies.${mod_id}]]
+modId="chunky"
 mandatory=false
 versionRange="[0,)"
 ordering="AFTER"
