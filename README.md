@@ -7,6 +7,7 @@ Chunky / Chunksmith 游戏内GUI附属模组
 >
 > 原模组页面：
 > Chunky：https://modrinth.com/plugin/chunky
+
 > Chunksmith：https://modrinth.com/plugin/chunksmith
 
 ## 背景说明
