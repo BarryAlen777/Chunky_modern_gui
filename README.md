@@ -6,6 +6,7 @@ Chunky / Chunksmith 游戏内GUI附属模组
 > 模组启动后自动检测当前加载的区块预生成后端，自动切换适配对应的操作面板，无需手动选择。
 >
 > 原模组页面：
+
 > Chunky：https://modrinth.com/plugin/chunky
 
 > Chunksmith：https://modrinth.com/plugin/chunksmith
