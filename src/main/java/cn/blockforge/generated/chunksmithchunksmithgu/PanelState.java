@@ -32,18 +32,8 @@ public final class PanelState {
     // ---------- 清理页（trim） ----------
     public static volatile boolean trimConfirmed = false;
 
-    // 服务端装了前置但客户端没装时，用户可手动忽略本地检测
-    public static volatile boolean forceIgnorePrereq = false;
-
-    /**
-     * 独立的"跳过安全预检"开关（报告 P1-4）：只管绕过权限预检与命令树缺失提示，
-     * 不再让"忽略前置检测"这一个开关顺带把命令白名单（previewSanityCheck）也废掉。
-     * 默认关；两个开关都得用户自己勾，各管各的。
-     */
-    public static volatile boolean forceIgnoreSafety = false;
-
     // ---------- 任务状态 ----------
-    public enum Task { NONE, RUNNING, PAUSED, DONE }
+    public enum Task { NONE, RUNNING, PAUSED, STOPPED, DONE }
     public static volatile Task task = Task.NONE;
     public static volatile String taskRawStatus = "";   // 最近一条原始状态文本（解析失败也有东西看）
     public static volatile double percent = -1;         // -1 = 未知
@@ -276,7 +266,7 @@ public final class PanelState {
         try {
             Path dir = ChunkSmithGuiPaths.ensurePanelDir();
             java.io.File tmp = dir.resolve("sets-backup.txt.tmp").toFile();
-            StringBuilder sb = new StringBuilder("# Chunksmith modern gui /cs set backup; do not edit\n");
+            StringBuilder sb = new StringBuilder("# Chunky现代化面板 /cs set backup; do not edit\n");
             for (SetRec r : SETS) {
                 sb.append(r.time).append('|').append(r.key).append('|').append(r.value)
                   .append('|').append(r.prev == null ? "" : r.prev).append('\n');

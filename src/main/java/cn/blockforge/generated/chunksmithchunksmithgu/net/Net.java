@@ -126,6 +126,10 @@ public final class Net {
                 break;
             }
         }
+        if (id != null && !id.equals("chunky") && ModList.get().isLoaded("chunky")) {
+            id = "conflict";
+            v = null;
+        }
         List<String> worlds = new ArrayList<>();
         for (ResourceKey<Level> k : sp.getServer().levelKeys()) {
             worlds.add(k.location().toString());

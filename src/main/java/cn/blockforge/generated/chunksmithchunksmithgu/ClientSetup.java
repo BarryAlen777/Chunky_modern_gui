@@ -28,7 +28,6 @@ public final class ClientSetup {
     private static void onClientSetup(FMLClientSetupEvent event) {
         event.enqueueWork(() -> {
             Settings.load();
-            PrereqStatus.scan();
             PanelState.warmUpSets();
             LogCapture.init();
             NeoForge.EVENT_BUS.register(new ClientKeys.TickEvents());

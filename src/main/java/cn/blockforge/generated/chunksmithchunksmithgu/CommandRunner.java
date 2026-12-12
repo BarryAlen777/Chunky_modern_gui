@@ -26,6 +26,48 @@ public final class CommandRunner {
     private static volatile PendingSet pendingSet;
     /** 客户端线程上的范围执行队列，生成和清理互斥。 */
     private static PendingSeq pendingSequence;
+    private static String trimWorld;
+    private static long trimConfirmUntil;
+
+    static void resetSession() {
+        if (pendingSet != null && pendingSet.restoreOnFail != null) PanelState.restoreRollback(pendingSet.restoreOnFail);
+        pendingSet = null;
+        pendingSequence = null;
+        trimWorld = null;
+        trimConfirmUntil = 0;
+    }
+
+    public static boolean requestTrim() {
+        PrereqStatus.refreshTree();
+        if (!PanelState.trimConfirmed || pendingSequence != null) return false;
+        String request = CommandBuilder.buildTrimRequest();
+        if (request == null || !send(request, true, true)) return false;
+        trimWorld = PanelState.world;
+        trimConfirmUntil = 0;
+        PanelState.trimConfirmed = false;
+        return true;
+    }
+
+    static void observeManualCommand(String message) {
+        String cmd = message.strip();
+        if (!cmd.startsWith("/")) return;
+        if (pendingSequence != null) cancelSequence("等待期间手动发送了其他指令");
+        String[] parts = cmd.substring(1).split("\\s+");
+        if (trimWorld != null && parts.length >= 2 && List.of("cs", "chunksmith", "chunky", "cy").contains(parts[0])) {
+            if (parts[1].equals("confirm")) trimConfirmUntil = System.currentTimeMillis() + 10_000;
+            else if (parts[1].equals("cancel") || parts[1].equals("trim")) trimWorld = null;
+        }
+    }
+
+    static boolean consumeTrimStart(String body) {
+        if (trimWorld == null || System.currentTimeMillis() >= trimConfirmUntil) return false;
+        if (!body.startsWith("Task started in " + trimWorld + " for ")
+                && !body.startsWith("任务开始于模式 " + trimWorld + " 以间隔 ")
+                && !(body.startsWith("在 " + trimWorld + " 中，") && body.endsWith("生成任务已开始。"))) return false;
+        trimWorld = null;
+        trimConfirmUntil = 0;
+        return true;
+    }
 
     private static final class PendingSet {
         final String key, value; final boolean rollback; final long sentMs;
@@ -36,18 +78,18 @@ public final class CommandRunner {
 
     private static final class PendingSeq {
         final List<String> lines;
-        final boolean trim;
         final String root;
+        final PrereqStatus.Backend backend;
         final ClientPacketListener connection;
         int nextLine;
         int awaiting;
         long sentAt;
         String sentLine;
 
-        PendingSeq(List<String> lines, boolean trim, ClientPacketListener connection) {
+        PendingSeq(List<String> lines, ClientPacketListener connection) {
             this.lines = List.copyOf(lines);
-            this.trim = trim;
             this.root = PrereqStatus.rootCommand;
+            this.backend = PrereqStatus.backend;
             this.connection = connection;
         }
     }
@@ -74,69 +116,41 @@ public final class CommandRunner {
         return send(cmd, false);
     }
 
-    private static boolean send(String cmd, boolean logIt) {
+    private static boolean send(String cmd, boolean logIt) { return send(cmd, logIt, false); }
+
+    private static boolean send(String cmd, boolean logIt, boolean checkedTrim) {
         Minecraft mc = Minecraft.getInstance();
         if (mc.player == null || mc.getConnection() == null) return false;
-        mc.getConnection().sendCommand(cmd);
-        if (logIt) PanelState.log(PanelState.Level.CMD, "/ " + cmd);
-        PanelState.lastCommandSentMs = System.currentTimeMillis();
+        PrereqStatus.refreshTree();
         String[] parts = cmd.split("\\s+");
-        // /cs set —— 不立刻记备份，等服务端 “Set key to value” 确认回包（见 confirmSet）
-        if (parts.length >= 4 && parts[0].equals(PrereqStatus.rootCommand) && parts[1].equals("set")) {
-            pendingSet = new PendingSet(parts[2], parts[3], false);
+        if (parts.length < 2 || !parts[0].equals(PrereqStatus.rootCommand) || !PrereqStatus.supports(parts[1])) return false;
+        String sub = parts[1];
+        if (sub.equals("confirm") || sub.equals("trim") && !checkedTrim) return false;
+        if (sub.equals("set") && (PrereqStatus.isChunky() || pendingSet != null || parts.length != 4)) return false;
+        if (List.of("pause", "continue", "cancel").contains(sub)) {
+            if (pendingSequence != null || parts.length != 3 || !CommandBuilder.validWorld(parts[2])) return false;
+            if (sub.equals("cancel") && !PrereqStatus.supports("confirm")) return false;
         }
-        // 粗略状态机：start 后立即进入“运行中”给按钮反馈；
-        // pause/continue/cancel 不再乐观改状态——以聊天回包为准（解析器会按
-        // “Task paused / running / cancelled” 推进状态），发送失败或被拒不会把 UI 带歪。
-        if (parts.length >= 2) {
-            switch (parts[1]) {
-                case "start", "forcestart" -> {
-                    PanelState.task = PanelState.Task.RUNNING;
-                    PanelState.startedAtMs = System.currentTimeMillis();
-                    PanelState.elapsedMs = -1;
-                    PanelState.etaMs = -1;
-                    PanelState.completeFlashUntilMs = 0;
-                    PanelState.percent = 0;
-                    PanelState.processed = -1;
-                    PanelState.total = -1;
-                    PanelState.rate = -1;
-                    PanelState.taskRawStatus = "";
-                    PanelState.errors = 0; PanelState.warnings = 0;
-                }
-                default -> { }
-            }
-        }
+        if (pendingSequence != null && !sub.equals("progress") && !cmd.equals(pendingSequence.sentLine)) return false;
+        mc.getConnection().sendCommand(cmd);
+        if (logIt) PanelState.log(PanelState.Level.CMD, "/" + cmd);
+        PanelState.lastCommandSentMs = System.currentTimeMillis();
+        if (sub.equals("set")) pendingSet = new PendingSet(parts[2], parts[3], false);
+        if (sub.equals("cancel")) trimWorld = null;
         return true;
-    }
-
-    public static boolean beginTrimSequence(List<String> lines) {
-        return beginSequence(lines, true);
     }
 
     public static boolean beginStartSequence(List<String> lines) {
-        return beginSequence(lines, false);
-    }
-
-    private static boolean beginSequence(List<String> lines, boolean trim) {
         Minecraft mc = Minecraft.getInstance();
         ClientPacketListener connection = mc.getConnection();
-        if (pendingSequence != null || mc.player == null || connection == null || lines.isEmpty()) return false;
-        pendingSequence = new PendingSeq(lines, trim, connection);
+        PrereqStatus.refreshTree();
+        if (pendingSequence != null || mc.player == null || connection == null || CommandBuilder.previewSanityCheck(lines) != null) return false;
+        pendingSequence = new PendingSeq(lines, connection);
         advanceSequence();
-        return true;
+        return pendingSequence != null;
     }
 
-    public static boolean isTrimPending() {
-        return pendingSequence != null && pendingSequence.trim;
-    }
-
-    public static boolean isStartPending() {
-        return pendingSequence != null && !pendingSequence.trim;
-    }
-
-    public static void cancelTrimPending(String reason) {
-        if (isTrimPending()) cancelSequence(reason);
-    }
+    public static boolean isStartPending() { return pendingSequence != null; }
 
     public static void cancelStartPending(String reason) {
         if (isStartPending()) cancelSequence(reason);
@@ -146,7 +160,7 @@ public final class CommandRunner {
         PendingSeq sequence = pendingSequence;
         if (sequence == null) return;
         pendingSequence = null;
-        PanelState.log(PanelState.Level.WARN, (sequence.trim ? "清理已中止：" : "启动已中止：") + reason);
+        PanelState.log(PanelState.Level.WARN, "启动已中止：" + reason);
         if (sequence.sentLine != null) PanelState.log(PanelState.Level.INFO, "/ " + sequence.sentLine);
     }
 
@@ -176,8 +190,11 @@ public final class CommandRunner {
         PendingSeq sequence = pendingSequence;
         if (sequence == null) return;
         Minecraft mc = Minecraft.getInstance();
-        if (mc.player == null || mc.getConnection() != sequence.connection) {
-            cancelSequence("连接已断开");
+        PrereqStatus.refreshTree();
+        if (pendingSequence != sequence) return;
+        if (mc.player == null || mc.getConnection() != sequence.connection || sequence.backend != PrereqStatus.backend
+                || !sequence.root.equals(PrereqStatus.rootCommand)) {
+            cancelSequence("连接或前置已经变化");
             return;
         }
         if (sequence.awaiting != 0) {
@@ -222,11 +239,7 @@ public final class CommandRunner {
     /** 面板“回滚”专用：发 cs set 恢复旧值，但确认成功后不再记新备份（记录已弹出）。
      *  popped 是刚从历史里弹出的记录：服务端明确报错或确认超时都会放回去（重复回滚无害）。 */
     public static boolean sendRollbackSet(String key, String value, PanelState.SetRec popped) {
-        Minecraft mc = Minecraft.getInstance();
-        if (mc.player == null || mc.getConnection() == null) return false;
-        mc.getConnection().sendCommand(PrereqStatus.rootCommand + " set " + key + " " + value);
-        PanelState.log(PanelState.Level.CMD, "/ " + PrereqStatus.rootCommand + " set " + key + " " + value);
-        PanelState.lastCommandSentMs = System.currentTimeMillis();
+        if (!send(CommandBuilder.command("set " + key + " " + value))) return false;
         pendingSet = new PendingSet(key, value, true);
         pendingSet.restoreOnFail = popped;
         return true;

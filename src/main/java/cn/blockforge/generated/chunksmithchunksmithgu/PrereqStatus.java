@@ -1,273 +1,127 @@
 package cn.blockforge.generated.chunksmithchunksmithgu;
 
+import com.mojang.brigadier.tree.CommandNode;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.multiplayer.ClientPacketListener;
 import net.neoforged.fml.ModList;
-import net.neoforged.neoforgespi.language.IModInfo;
 
-import java.util.ArrayList;
-import java.util.Comparator;
-import java.util.HashSet;
 import java.util.List;
-import java.util.Locale;
 import java.util.Set;
+import java.util.stream.Collectors;
 
-/**
- * 前置检测：ChunkSmith（/cs 指令族）是否存在、版本是否匹配、玩家权限几级。
- *
- * 三层信号：
- *  1) 本地模组列表 —— 单机/整合包场景直接能看到 ChunkSmith 模组本体；
- *  2) 服务器命令树 —— 原版发给客户端的命令树已按权限过滤：树里有 cs/chunky
- *     节点即代表"服务端装了它"，能看到哪个子命令就代表玩家能用哪个；
- *  3) 实时聊天回流 —— 执行后服务器回 "Unknown command" 会立即把状态打回缺失。
- */
+/** 只按当前服务端和玩家实际可见的命令识别前置；客户端的模组名单不代表远端。 */
 public final class PrereqStatus {
-
-    /** 本地找到的前置模组（可能没有）。 */
-    public static volatile String localModId = null;
-    public static volatile String localModName = null;
-    public static volatile String localVersion = null;
-
-    /** 命令树是否暴露 /cs（或 /chunky）。登录 / 换服 / 定时刷新。 */
-    public static volatile boolean commandTreeSeen = false;
-    /** 服务端命令树已同步到位（只是可能不含 cs 节点）。区别于"还没同步完"。 */
-    public static volatile boolean commandTreeSynced = false;
-    /** 服务端前置主命令名：cs 或 chunky。 */
-    public static volatile String rootCommand = "cs";
-    /** 两个前置都用 shape 选形状；pattern 是另一个功能（区块遍历顺序）。 */
-    public static final String SHAPE_COMMAND = "shape";
-    /** 命令树里可见的子命令集合（按权限过滤后）。用于发送前的存在性校验。 */
-    public static volatile Set<String> visibleSubcommands = Set.of();
-    /** 上次扫描/刷新时间，节流用。 */
-    private static long lastTreeScanMs = 0;
-
+    public enum Backend { UNKNOWN, NONE, CONFLICT, CHUNKSMITH, CHUNKY }
     public enum Perm { UNKNOWN, READONLY, OPERATOR }
-    public static volatile Perm perm = Perm.UNKNOWN;
 
-    /** 运行期被服务器拒了一次（未知命令）——置灰危险按钮，直到重新探测成功。 */
-    public static volatile boolean serverRejected = false;
+    public static Backend backend = Backend.UNKNOWN;
+    public static Perm perm = Perm.UNKNOWN;
+    public static String rootCommand = "";
+    private static Set<String> commands = Set.of();
+    private static ClientPacketListener connection;
+    private static CommandNode<?> lastRoot;
+    private static Backend serverBackend;
 
-    /** 生成页会用到的子命令；命令树同步后缺哪个就说明服务端不支持。 */
-    private static final String[] REQUIRED_SUBS = {"world", "start", "shape", "radius", "center"};
-    private static final String[] REQUIRED_SUBS_TRIM = {"world", "trim", "shape", "radius", "center", "confirm"};
-
-    private PrereqStatus() {
-    }
-
-    /** 模组启动时扫一遍本地模组列表。 */
-    public static void scan() {
-        localModId = null;
-        localModName = null;
-        localVersion = null;
-        try {
-            ModList list = ModList.get();
-            // 优先精确 id
-            for (String id : new String[]{"chunksmith", "chunkysmith", "chunky"}) {
-                var c = list.getModContainerById(id);
-                if (c.isPresent()) {
-                    IModInfo info = c.get().getModInfo();
-                    localModId = info.getModId();
-                    localModName = info.getDisplayName();
-                    localVersion = info.getVersion().toString();
-                    return;
-                }
-            }
-            // 再模糊匹配名字。必须排除本模组自己：我们的 id/显示名里也含 "chunksmith"，
-            // 不排除的话前置没装时会把自己当前置，面板谎报“就绪”。
-            // 排序保证确定性：modId 含关键字的优先，其次按 modId 字典序。
-            List<IModInfo> fuzzy = new ArrayList<>();
-            for (IModInfo info : list.getMods()) {
-                if (info.getModId().equals(ChunkSmithGuiMod.MOD_ID)) continue;
-                String s = (info.getModId() + " " + info.getDisplayName()).toLowerCase(Locale.ROOT);
-                if (s.contains("chunksmith") || s.contains("chunky")) fuzzy.add(info);
-            }
-            fuzzy.sort(Comparator
-                    .comparing((IModInfo i) -> {
-                        String id = i.getModId().toLowerCase(Locale.ROOT);
-                        return id.contains("chunksmith") ? 0 : (id.contains("chunky") ? 1 : 2);
-                    })
-                    .thenComparing(IModInfo::getModId));
-            if (!fuzzy.isEmpty()) {
-                IModInfo info = fuzzy.get(0);
-                localModId = info.getModId();
-                localModName = info.getDisplayName();
-                localVersion = info.getVersion().toString();
-            }
-        } catch (Throwable ignored) {
-        }
-    }
-
-    /** 本地是否装着前置（单机场景的决定性信号）。 */
-    public static boolean localPresent() {
-        return localModId != null;
-    }
-
-    /**
-     * 重新探测服务器命令树（1 秒节流）。返回缓存值。
-     * 树里出现 cs/chunky 根节点 ⇒ 服务端存在前置；
-     * 其子节点里有 start/trim/set ⇒ 当前玩家是管理级（树按权限过滤过）。
-     * 本类只由客户端入口及界面调用。
-     */
-    public static synchronized boolean refreshTree() {
-        long now = System.currentTimeMillis();
-        if (now - lastTreeScanMs < 1000) return commandTreeSeen;
-        lastTreeScanMs = now;
-        try {
-            Minecraft mc = Minecraft.getInstance();
-            ClientPacketListener con = mc.getConnection();
-            if (con == null) {
-                commandTreeSeen = false;
-                commandTreeSynced = false;   // 断开连接：下一服重新等命令树同步
-                perm = Perm.UNKNOWN;
-                return false;
-            }
-            var d = con.getCommands();
-            // 显式判空：命令树还没同步时直接返回，不靠异常兜底（异常会掩盖别的问题）
-            if (d == null) {
-                commandTreeSeen = false;
-                visibleSubcommands = Set.of();
-                return false;
-            }
-            // 拿到过命令树本体 = 同步已完成；之后还看不见 cs 节点就是"服务端真没装"，
-            // 不再是"还在同步"（状态条用它区分这两种多人场景）
-            commandTreeSynced = true;
-            var cs = d.getRoot().getChild("cs");
-            if (cs == null) cs = d.getRoot().getChild("chunky");
-            if (cs == null) cs = d.getRoot().getChild("chunksmith");
-            commandTreeSeen = cs != null;
-            if (cs != null) {
-                rootCommand = cs.getName();
-                Set<String> subs = new HashSet<>();
-                for (var child : cs.getChildren()) subs.add(child.getName());
-                visibleSubcommands = subs;
-                // 管理类子命令可见 ⇒ 至少 OP
-                perm = (subs.contains("start") || subs.contains("trim")) ? Perm.OPERATOR : Perm.READONLY;
-                serverRejected = false;
-            } else {
-                visibleSubcommands = Set.of();
-                perm = Perm.UNKNOWN;
-            }
-        } catch (Throwable t) {
-            commandTreeSeen = false;
-        }
-        return commandTreeSeen;
-    }
-
-    /** 面板可用的“前置是否到位”总判定。客户端专属。 */
-    public static boolean prereqOk() {
-        // 结果缓存 250ms（报告 P2-10）：面板开着时每帧都要问一次，别每次都去 synchronized 探树
-        long now = System.currentTimeMillis();
-        if (now - lastOkMs < OK_CACHE_MS) return cachedOk;
-        lastOkMs = now;
-        cachedOk = computePrereqOk();
-        return cachedOk;
-    }
-
-    private static final long OK_CACHE_MS = 250;
-    private static long lastOkMs = 0;
-    private static volatile boolean cachedOk = false;
-
-    private static boolean computePrereqOk() {
-        refreshTree();
-        if (serverRejected) return false;
-        if (commandTreeSeen) return true;
-        // “本地装着也算”只对单人成立（报告 P1-5）：单人本地有前置 = 服务端（本城）就有。
-        // 多人必须等命令树同步确认——否则客户端装了前置、服务端没装时，
-        // 面板会在命令树缺席的窗口里谎报“就绪”并把指令发出去。
-        try {
-            if (Minecraft.getInstance().isSingleplayer()) return localPresent();
-        } catch (Throwable ignored) {
-        }
-        return false;
-    }
-
-    /** 树/拒绝状态发生变化时让缓存立刻失效（握手、"未知命令" 等路径调用）。 */
-    public static void invalidateOkCache() {
-        lastOkMs = 0;
-    }
-
-    /**
-     * 玩家能不能执行管理类指令（开始/暂停/清理/设置）。客户端专属。
-     *
-     * <p>多人时客户端拿不到权威 OP 等级，但命令树是服务端按权限过滤后下发的：
-     * 树里能看到 start/trim 就说明能用。单人且树还没同步时，直接问本城内服
-     * 这个玩家的 OP 等级（≥2 算管理），不再用“命令方块是否启用”冒充权限判定。</p>
-     */
-    public static boolean isOperator() {
-        refreshTree();
-        if (perm == Perm.OPERATOR) return true;
-        if (perm == Perm.READONLY) return false;   // 树里看不到管理类子命令 = 没权限
-        Minecraft mc = Minecraft.getInstance();
-        try {
-            if (mc.isSingleplayer() && mc.getSingleplayerServer() != null && mc.player != null) {
-                return mc.getSingleplayerServer().getProfilePermissions(mc.player.getGameProfile()) >= 2;
-            }
-        } catch (Throwable ignored) {
-        }
-        return false;
-    }
-
-    /** 命令树里确认缺失的子命令（返回可读的中文提示；无问题返回 null）。客户端专属。 */
-    public static String missingSubcommands() {
-        return missingSubcommands(REQUIRED_SUBS);
-    }
-
-    public static String missingSubcommandsForTrim() {
-        return missingSubcommands(REQUIRED_SUBS_TRIM);
-    }
-
-    private static String missingSubcommands(String[] required) {
-        if (!commandTreeSeen) return null;   // 树没同步时不下结论，交给服务端兜底
-        Set<String> subs = visibleSubcommands;
-        if (subs.isEmpty()) return null;
-        List<String> missing = new ArrayList<>();
-        for (String s : required) {
-            if (!subs.contains(s)) missing.add("/" + rootCommand + " " + s);
-        }
-        return missing.isEmpty() ? null : String.join("、", missing);
-    }
+    private PrereqStatus() {}
 
     public static void resetConnection() {
-        serverVersion = null;
-        serverRejected = false;
-        commandTreeSeen = false;
-        commandTreeSynced = false;
-        visibleSubcommands = Set.of();
-        rootCommand = "cs";
+        connection = null;
+        serverBackend = null;
+        lastRoot = null;
+        backend = Backend.UNKNOWN;
         perm = Perm.UNKNOWN;
-        lastTreeScanMs = 0;
-        invalidateOkCache();
+        rootCommand = "";
+        commands = Set.of();
+        CommandRunner.resetSession();
+        DimensionTasks.reset();
+        PanelState.trimConfirmed = false;
+        PanelState.lastCommandSentMs = 0;
+        PanelState.clearTask();
     }
 
-    /** 版本匹配检查：本地版本 vs 服务器握手回报版本，主版本号一致算匹配。 */
-    public static volatile String serverVersion = null;
-    public static boolean versionMismatch() {
-        String a = major(localVersion), b = major(serverVersion);
-        return a != null && b != null && !a.equals(b);
+    public static void acceptServerBackend(String id) {
+        refreshTree();
+        serverBackend = id == null ? Backend.NONE : switch (id) {
+            case "chunksmith", "chunkysmith" -> Backend.CHUNKSMITH;
+            case "chunky" -> Backend.CHUNKY;
+            case "conflict" -> Backend.CONFLICT;
+            default -> Backend.UNKNOWN;
+        };
+        lastRoot = null;
+        refreshTree();
     }
 
-    // （报告 P2-12）状态条每帧都要问版本是否不一致：两个版本串没变就直接给缓存值，
-    // 不再每帧重新做字符串解析。
-    private static String mmA = null, mmB = null;
-    private static boolean mmCached = false;
-    public static boolean versionMismatchCached() {
-        if (!java.util.Objects.equals(mmA, localVersion) || !java.util.Objects.equals(mmB, serverVersion)) {
-            mmA = localVersion; mmB = serverVersion;
-            mmCached = versionMismatch();
+    public static void refreshTree() {
+        Minecraft mc = Minecraft.getInstance();
+        var listener = mc.getConnection();
+        if (listener != connection) {
+            resetConnection();
+            connection = listener;
         }
-        return mmCached;
+        if (listener == null || listener.getCommands() == null) return;
+        var tree = listener.getCommands().getRoot();
+        if (lastRoot == tree) return;
+        lastRoot = tree;
+        var cs = tree.getChild("cs");
+        if (cs == null) cs = tree.getChild("chunksmith");
+        var cy = tree.getChild("chunky");
+        var smithCommands = children(cs);
+        var chunkyCommands = children(cy);
+        boolean smithAlias = cy != null && (chunkyCommands.contains("set")
+                || cs != null && (cy.getRedirect() == cs || cs.getRedirect() == cy
+                || cy.getRedirect() != null && cy.getRedirect() == cs.getRedirect()));
+        boolean smithVisible = !smithCommands.isEmpty() || smithAlias;
+        boolean chunkyVisible = !smithAlias && chunkyCommands.containsAll(Set.of("world", "shape", "start", "progress"));
+        Backend detected = serverBackend;
+        if (mc.getSingleplayerServer() != null) {
+            var mods = ModList.get();
+            boolean smith = mods.isLoaded("chunksmith") || mods.isLoaded("chunkysmith");
+            boolean chunky = mods.isLoaded("chunky");
+            detected = smith && chunky ? Backend.CONFLICT : smith ? Backend.CHUNKSMITH : chunky ? Backend.CHUNKY : Backend.NONE;
+        }
+        if (detected == null || detected == Backend.UNKNOWN) {
+            // 相同字面量的命令若被两个前置合并，不把 /chunky 当成独立且可靠的入口。
+            detected = smithVisible && chunkyVisible ? Backend.CONFLICT : smithVisible ? Backend.CHUNKSMITH
+                    : chunkyVisible ? Backend.CHUNKY : Backend.UNKNOWN;
+        }
+        var node = detected == Backend.CHUNKSMITH ? (cs != null ? cs : smithAlias ? cy : null)
+                : detected == Backend.CHUNKY && !smithAlias && !smithVisible ? cy : null;
+        String root = node == null ? "" : node.getName();
+        Set<String> visible = children(node);
+        if (detected != backend || !root.equals(rootCommand)) {
+            CommandRunner.resetSession();
+            DimensionTasks.reset();
+            PanelState.clearTask();
+            PanelState.trimConfirmed = false;
+            PanelState.world = currentDimension();
+            PanelState.shape = "square";
+        }
+        backend = detected;
+        rootCommand = root;
+        commands = visible;
+        perm = !identified() ? Perm.UNKNOWN : supports("start") || supports("trim") ? Perm.OPERATOR : Perm.READONLY;
     }
-    private static String major(String v) {
-        if (v == null) return null;
-        String s = v.trim();
-        // 去掉 v1.2.3 这类前缀，也跳过构建号后缀前的非数字部分
-        int i = 0;
-        while (i < s.length() && !Character.isDigit(s.charAt(i))) i++;
-        s = s.substring(i);
-        int j = 0;
-        while (j < s.length() && (Character.isDigit(s.charAt(j)) || s.charAt(j) == '.')) j++;
-        s = s.substring(0, j);
-        int dot = s.indexOf('.');
-        return dot > 0 ? s.substring(0, dot) : (s.isEmpty() ? null : s);
+
+    private static Set<String> children(CommandNode<?> node) {
+        if (node == null) return Set.of();
+        if (node.getChildren().isEmpty() && node.getRedirect() != null) node = node.getRedirect();
+        return node.getChildren().stream().map(CommandNode::getName).collect(Collectors.toUnmodifiableSet());
+    }
+
+    public static boolean isChunky() { return backend == Backend.CHUNKY; }
+    public static boolean identified() { return isChunky() || backend == Backend.CHUNKSMITH; }
+    public static boolean prereqOk() { return identified() && !rootCommand.isEmpty(); }
+    public static boolean supports(String sub) { return prereqOk() && commands.contains(sub); }
+    public static Set<String> visibleCommands() { return commands; }
+    public static String modeName() { return isChunky() ? "Chunky" : backend == Backend.CHUNKSMITH ? "Chunksmith" : ""; }
+    public static String currentDimension() {
+        var level = Minecraft.getInstance().level;
+        return level == null ? "minecraft:overworld" : level.dimension().location().toString();
+    }
+    public static List<String> dimensions() {
+        var listener = Minecraft.getInstance().getConnection();
+        var levels = listener == null ? null : listener.levels();
+        return levels == null || levels.isEmpty() ? List.of(currentDimension())
+                : levels.stream().map(key -> key.location().toString()).sorted().toList();
     }
 }

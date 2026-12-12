@@ -53,6 +53,7 @@ public final class Lang {
             仅警告/错误|Warnings & errors
             仅指令|Commands only
             指令面板|Command panel
+            Chunky现代化面板|Chunky Modern GUI
             前置未就绪：服务端不认识 /|Not ready: server does not know /
             指令，或服务器没装前置|command, or the prerequisite mod is missing
             服务端 /|Server /
@@ -289,6 +290,40 @@ public final class Lang {
             还在同步|still syncing
             设置保存失败（磁盘/权限问题？）：|Failed to save settings (disk/permission issue?):
             热力图请求被服务端拒绝：|Heatmap request rejected by the server:
+            矩形|Rectangle
+            预生成任务|Chunk generation
+            就绪|Ready
+            无管理指令权限|No admin commands
+            同时检测到 Chunksmith 和 Chunky，请只保留一种|Both Chunksmith and Chunky detected. Keep only one.
+            未安装预生成前置，请安装 Chunksmith 或 Chunky|Install either Chunksmith or Chunky.
+            未识别到预生成指令：请检查服务端前置和账号权限|No generation commands. Check the server mod and permissions.
+            当前连接不能执行预生成指令|Generation is unavailable on this connection
+            请选择服务器上存在的维度|Select a dimension that exists on the server
+            该形状不受当前前置支持|This shape is not supported by the active mod
+            使用当前位置时，所选维度必须与玩家所在维度相同|To use your position, select your current dimension
+            预览中有当前前置不支持的指令：|Unsupported command in preview:
+            预览中有不允许的指令或无效参数：|Disallowed command or invalid arguments in preview:
+            预览必须包含完整的范围设置和一条启动指令|Preview must contain the full selection and one start command
+            任务维度|Task dimension
+            已停止（未确认完成）|Stopped (not confirmed complete)
+            清除本地状态|Clear local status
+            没有运行任务不代表已完成。|No running task does not mean complete.
+            仅按最新取消提示手动确认|Confirm only after the latest cancel prompt
+            请核对聊天栏的取消提示，再手动确认。|Check the cancel prompt in chat, then confirm manually.
+            当前无法发送此指令|Cannot send this command right now
+            请先备份存档，清理完后完全重启游戏或服务器。|Back up the world first. Restart the game or server after trimming.
+            保留范围的中心坐标 X / Z|Center of the area to keep (X / Z)
+            中心坐标 X / Z|Center coordinates X / Z
+            只提交清理请求，不会自动确认|Submit trim request only; no automatic confirmation
+            只按聊天栏的最新提示手动确认|Confirm manually only after the latest chat prompt
+            当前无法提交清理请求|Trim request is unavailable
+            已提交清理请求，请核对聊天栏提示。|Trim requested. Check the prompt in chat.
+            Chunky 不提供面板的 set 备份功能。|Chunky does not support set backups.
+            主半径 / 第二半径（矩形与椭圆，单位方块）|Radius / second radius (rectangles and ellipses, in blocks)
+            保留半径 / 第二半径（矩形与椭圆，单位方块）|Keep radius / second radius (rectangles and ellipses, in blocks)
+            设置键 / 值|Setting key / value
+            应用设置|Apply setting
+            已发送设置，等待服务端确认|Setting sent; waiting for confirmation
             （| (
             ）·|) ·
             ）|)

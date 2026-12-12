@@ -42,8 +42,7 @@ public final class NetClient {
     public static void handleHandshake(Net.HandshakeS2C message) {
         // 原版登录包给出完整列表，握手包只在没有列表时补齐，避免截断很多自定义维度的存档。
         if (serverWorlds == null || serverWorlds.isEmpty()) serverWorlds = message.worlds;
-        PrereqStatus.serverVersion = message.prereqVersion;
-        PrereqStatus.invalidateOkCache();
+        PrereqStatus.acceptServerBackend(message.prereqId);
     }
 
     public static void resetConnection() {
