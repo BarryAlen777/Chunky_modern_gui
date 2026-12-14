@@ -104,6 +104,15 @@ public final class Lang {
             已开启“跳过安全预检”：权限预检与预览参数检查被绕过，发指令前请自己确认无误。|“Skip safety checks” enabled: permission and parameter checks are bypassed, double-check commands yourself.
             仅在你确定面板误判了你的权限/命令时使用|Only use this if you are sure the panel misjudged your permissions/commands
             开始生成|Start generation
+            继续旧任务|Resume saved task
+            确认新任务|Confirm new task
+            有旧任务，继续或替换？|Resume or replace the saved task?
+            等待启动结果…|Waiting for start…
+            已确认新任务，等待启动结果|New task confirmed; waiting for it to start
+            确认已失效，请重新点“开始生成”|Confirmation expired. Click “Start generation” again
+            开始新任务的确认已过期，请重新点“开始生成”|New task confirmation expired. Click “Start generation” again
+            未收到启动结果，请查看面板日志或刷新进度|No start reply received. Check the panel log or refresh progress
+            启动已中止：已切换维度|Start aborted: dimension changed
             复制命令|Copy commands
             命令已复制到剪贴板|Commands copied to clipboard
             重置表单|Reset form
@@ -138,9 +147,8 @@ public final class Lang {
             继续生成|Resume generation
             已发送继续|Resume sent
             取消生成|Cancel generation
-            已发送取消；服务端还要一次确认，请点下面的「确认取消」|Cancel sent; the server needs one more confirmation, click “Confirm cancel” below
-            确认取消（/cs confirm）|Confirm cancel (/cs confirm)
-            已发送 /cs confirm，取消已确认|/cs confirm sent, cancel confirmed
+            确认取消生成|Confirm cancellation
+            等待取消提示…|Waiting for cancel prompt…
             刷新进度|Refresh progress
             已请求最新进度|Requested the latest progress
             标记为已结束|Mark as finished
@@ -209,6 +217,41 @@ public final class Lang {
             （暂无日志）|(no log yet)
             面板选项|Panel options
             面板语言|Panel language
+            面板主题|Panel theme
+            面板主题已切换|Panel theme switched
+            自然像素|Natural Pixel
+            群系地图册|Biome Atlas
+            赛博夜城|Cyber Night City
+            全息投影|Holographic Projection
+            更多操作|More actions
+            返回投影|Back to projection
+            关闭投影|Close projection
+            任务维度|Task dimension
+            实时地形|Live terrain
+            金线：表单  橙点：任务|Gold: form  Orange: task
+            回到玩家|Back to player
+            定位任务|Locate task
+            跟随玩家|Follow player
+            青绿：已存档区块|Teal: saved chunks
+            显示存档图层|Show saved chunks
+            服务端未提供区块存档|No server save data
+            存档请求发送失败|Save request failed
+            需要服务端权限等级 1 以上|OP level 1 required
+            维度不存在|Dimension not found
+            请求太快，等几秒再试|Please wait to retry
+            扫描失败，请检查服务端存档目录|Save scan failed
+            服务端扫描繁忙，稍后再试|Save scanner busy
+            正在读取存档区块|Reading saved chunks
+            松开后读取存档|Release to scan save
+            等待刷新存档区块|Waiting to rescan
+            正在读取地形|Reading terrain
+            未匹配表单维度|Form world differs
+            表单中心不可用|No form center
+            表单范围无效|Invalid form range
+            暂无地表数据|No terrain data
+            范围边线不在图内|Boundary off map
+            网格为未采样地形|Grid: no sample
+            边角装饰|Frame decorations
             跟随游戏|Follow game
             面板语言已切换|Panel language switched
             完成提示音|Completion sound

@@ -1,5 +1,6 @@
 package cn.blockforge.generated.chunksmithchunksmithgu;
 
+import cn.blockforge.generated.chunksmithchunksmithgu.net.TaskProgressNet;
 import com.mojang.logging.LogUtils;
 import net.minecraft.network.chat.Component;
 import net.minecraft.server.MinecraftServer;
@@ -12,9 +13,10 @@ import org.slf4j.Logger;
 
 import java.lang.reflect.Method;
 import java.util.Locale;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.Consumer;
 
-/** 把 Chunky 只发到控制台的生成完成结果同步给有任务管理权限的玩家。 */
+/** 把 Chunky 的实际生成进度和完成结果同步给有任务管理权限的玩家。 */
 @Mod.EventBusSubscriber(modid = ChunkSmithGuiMod.MOD_ID)
 public final class ChunkyCompletion {
     private static final Logger LOGGER = LogUtils.getLogger();
@@ -38,32 +40,71 @@ public final class ChunkyCompletion {
             Class<?> progress = Class.forName(apiPackage + ".api.event.task.GenerationProgressEvent",
                     false, forgeMod.getClass().getClassLoader());
             MinecraftServer server = event.getServer();
-            subscribe(api, progress, completion -> publish(server, name, completion));
+            subscribe(api, progress, completion -> publish(server, name, completion),
+                    update -> publishProgress(server, name, update));
         } catch (ReflectiveOperationException | RuntimeException | LinkageError ex) {
             LOGGER.warn("无法接收 {} 的完成事件，将继续使用聊天回包读取进度。", name, ex);
         }
     }
 
-    static void subscribe(Object api, Class<?> progress, Consumer<Completion> receiver) throws ReflectiveOperationException {
+    static void subscribe(Object api, Class<?> progress, Consumer<Completion> receiver, Consumer<Progress> updates)
+            throws ReflectiveOperationException {
         Method complete = progress.getMethod("complete");
         Method world = progress.getMethod("world");
         Method chunks = progress.getMethod("chunks");
         Method hours = progress.getMethod("hours");
         Method minutes = progress.getMethod("minutes");
         Method seconds = progress.getMethod("seconds");
+        LiveReader live = liveReader(progress);
+        var lastSent = new ConcurrentHashMap<String, Long>();
         Consumer<Object> listener = update -> {
             try {
-                // 不能用 onGenerationComplete：Chunky 1.3.146 在暂停和取消退出时也发它。
-                // 只有进度事件里 complete=true 才说明区块都处理完了，并带有准确的区块数。
+                String dim = (String) world.invoke(update);
+                // 同一个完成事件明确表示所有区块都处理完了；退出事件也可能意味着暂停或取消。
                 if ((boolean) complete.invoke(update)) {
-                    receiver.accept(new Completion((String) world.invoke(update), (long) chunks.invoke(update),
+                    lastSent.remove(dim);
+                    receiver.accept(new Completion(dim, (long) chunks.invoke(update),
                             (long) hours.invoke(update), (long) minutes.invoke(update), (long) seconds.invoke(update)));
+                } else if (live != null) {
+                    // 有的版本每个区块都触发进度事件，每个维度最多每秒向玩家推送一次。
+                    long now = System.nanoTime();
+                    Long previous = lastSent.get(dim);
+                    if (previous != null && now - previous < 1_000_000_000L) return;
+                    lastSent.put(dim, now);
+                    updates.accept(new Progress(dim, (long) chunks.invoke(update),
+                            ((Number) live.percent.invoke(update)).doubleValue(), ((Number) live.rate.invoke(update)).doubleValue(),
+                            (long) hours.invoke(update), (long) minutes.invoke(update), (long) seconds.invoke(update),
+                            ((Number) live.x.invoke(update)).longValue(), ((Number) live.z.invoke(update)).longValue()));
                 }
             } catch (ReflectiveOperationException ex) {
-                LOGGER.warn("无法读取 Chunky 的完成事件。", ex);
+                LOGGER.warn("无法读取 Chunky 的进度事件。", ex);
             }
         };
         api.getClass().getMethod("onGenerationProgress", Consumer.class).invoke(api, listener);
+    }
+
+    private record LiveReader(Method percent, Method rate, Method x, Method z) {}
+
+    private static LiveReader liveReader(Class<?> progress) {
+        try {
+            return new LiveReader(progress.getMethod("progress"), progress.getMethod("rate"),
+                    progress.getMethod("x"), progress.getMethod("z"));
+        } catch (NoSuchMethodException ex) {
+            // 旧版或分支缺少实时字段时，仍然接收完成事件，进度继续走聊天轮询。
+            return null;
+        }
+    }
+
+    private static void publishProgress(MinecraftServer server, String backend, Progress update) {
+        server.execute(() -> {
+            var root = server.getCommands().getDispatcher().getRoot().getChild(backend.equals("Chunky") ? "chunky" : "cs");
+            var command = root == null ? null : root.getChild("progress");
+            if (command == null) return;
+            for (var player : server.getPlayerList().getPlayers()) {
+                var source = player.createCommandSourceStack();
+                if (root.canUse(source) && command.canUse(source)) TaskProgressNet.send(player, update);
+            }
+        });
     }
 
     private static void publish(MinecraftServer server, String backend, Completion completion) {
@@ -80,6 +121,14 @@ public final class ChunkyCompletion {
                 }
             }
         });
+    }
+
+    public record Progress(String world, long chunks, double percent, double rate, long hours, long minutes,
+                           long seconds, long x, long z) {
+        String feedback() {
+            return String.format(Locale.ROOT, "Task running for %s. Processed: %d chunks (%.2f%%), ETA: %d:%02d:%02d, Rate: %.1f cps, Current: %d, %d",
+                    world, chunks, percent, hours, minutes, seconds, rate, x, z);
+        }
     }
 
     record Completion(String world, long chunks, long hours, long minutes, long seconds) {

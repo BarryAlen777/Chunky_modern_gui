@@ -24,6 +24,8 @@ import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
+import java.util.HashMap;
 import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
@@ -236,7 +238,7 @@ public final class Net {
     /** （报告 P2-1）冷却表兜底清理：条目过多时把早于 1 小时的先扔掉，玩家退出也不会漏驻留。 */
     private static final long HEAT_REQ_EXPIRY_MS = 60 * 60_000L;
 
-    private static HeatmapS2C deny(HeatmapC2S m, String reason) {
+    static HeatmapS2C deny(HeatmapC2S m, String reason) {
         return new HeatmapS2C(m.requestId, m.dim, m.cx, m.cz, m.half,
                 new int[0], new int[0], new byte[0][], reason);
     }
@@ -304,9 +306,54 @@ public final class Net {
         return null;
     }
 
+    // 负请求编号留给任务页小地图：沿用热力图协议，但不覆盖热力图页的数据。
+    private static int atlasRequestId;
+    public static AtlasCoverage atlasCoverage;
+
+    public static int nextAtlasRequest() { return --atlasRequestId; }
+    public static void clearAtlas() { nextAtlasRequest(); atlasCoverage = null; }
+
+    static void acceptAtlas(HeatmapS2C m) {
+        if (m.requestId != atlasRequestId) return;
+        Map<Long, byte[]> regions = new HashMap<>();
+        for (int i = 0; i < m.regions; i++) regions.put(PanelState.pos(m.rx[i], m.rz[i]), m.bits[i]);
+        atlasCoverage = new AtlasCoverage(m.requestId, m.dim, m.cx, m.cz, Math.max(16, Math.min(m.half, 256)), m.reason, regions);
+    }
+
+    public record AtlasCoverage(int id, String dim, int cx, int cz, int half, String reason, Map<Long, byte[]> regions) {
+        public boolean saved(int x, int z) {
+            if (Math.abs(x - cx) > half || Math.abs(z - cz) > half) return false;
+            byte[] bits = regions.get(PanelState.pos(x >> 5, z >> 5));
+            int i = (x & 31) + ((z & 31) << 5);
+            return bits != null && (bits[i >> 3] & (1 << (i & 7))) != 0;
+        }
+
+        public boolean covers(String world, int x0, int z0, int x1, int z1) {
+            return dim.equals(world) && reason.isEmpty() && x0 >= cx - half && z0 >= cz - half
+                    && x1 <= cx + half && z1 <= cz + half;
+        }
+    }
+
+    static void scanAtlas(MinecraftServer server, HeatmapC2S m, java.util.function.Consumer<HeatmapS2C> reply) {
+        try {
+            HEAT_EXECUTOR.execute(() -> {
+                try {
+                    var data = scanRegions(server, m.dim, m.cx, m.cz, m.half);
+                    reply.accept(new HeatmapS2C(m.requestId, m.dim, m.cx, m.cz, m.half, data.rx, data.rz, data.bits));
+                } catch (RuntimeException e) {
+                    reply.accept(deny(m, "扫描失败，请检查服务端存档目录"));
+                }
+            });
+        } catch (RejectedExecutionException e) {
+            reply.accept(deny(m, "服务端扫描繁忙，稍后再试"));
+        }
+    }
+
     private static void handleHeatmapResp(HeatmapS2C m, Supplier<NetworkEvent.Context> ctx) {
         NetworkEvent.Context c = ctx.get();
         c.enqueueWork(() -> {
+            if (!c.getNetworkManager().isConnected()) return;
+            if (m.requestId < 0) { acceptAtlas(m); return; }
             if (m.requestId != PanelState.heatRequestId) return;
             // 被拒时给可读原因（报告 P2-2）：之前"权限不足/冷却/维度不存在"和
             // "这块区域真没区块"都画成空图，用户完全分不清。

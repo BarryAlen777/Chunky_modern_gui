@@ -1,5 +1,6 @@
 package cn.blockforge.generated.chunksmithchunksmithgu;
 
+import cn.blockforge.generated.chunksmithchunksmithgu.net.TaskProgressNet;
 import net.minecraftforge.api.distmarker.Dist;
 import net.minecraftforge.client.event.RegisterKeyMappingsEvent;
 import net.minecraftforge.common.MinecraftForge;
@@ -37,6 +38,12 @@ public final class ClientSetup {
     @SubscribeEvent
     public static void onClientSetup(FMLClientSetupEvent event) {
         LogCapture.init();
+        TaskProgressNet.receiveOnClient(progress -> {
+            PrereqStatus.refreshTree();
+            if (!PrereqStatus.usesDimensionIds()) return;
+            ChunkyTasks.select(PanelState.world);
+            ChunkyTasks.acceptLive(progress, PrereqStatus.dimensions());
+        });
         MinecraftForge.EVENT_BUS.register(new ClientKeys.TickEvents());
         PanelState.warmUpSets();   // 把 /cs set 备份历史从配置目录读回内存
     }

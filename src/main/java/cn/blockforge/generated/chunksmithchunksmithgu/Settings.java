@@ -23,8 +23,9 @@ public final class Settings {
     public static int heatmapRadius = 128;
     // 界面大小（百分比，100 = 面板按设计尺寸铺满能放下的空间）
     public static int uiScalePercent = 100;
-    // 面板四角的藤蔓花草装饰
+    // 各主题的角落装饰
     public static boolean decorations = true;
+    public static PanelStyle panelStyle = PanelStyle.NATURAL;
     // 只保存语言选项，不保存从游戏语言推算出来的结果。
     private static String languageMode = Lang.AUTO;
     private static String language = Lang.ZH;
@@ -73,6 +74,7 @@ public final class Settings {
         try { heatmapRadius = Integer.parseInt(P.getProperty("heatRadius", "128")); } catch (NumberFormatException ignored) { }
         try { uiScalePercent = Integer.parseInt(P.getProperty("uiScale", "100")); } catch (NumberFormatException ignored) { }
         decorations = Boolean.parseBoolean(P.getProperty("decorations", "true"));
+        panelStyle = PanelStyle.fromId(P.getProperty("panelStyle"));
         // 旧版把自动判断和手动选择都写进了 language，无法区分；升级后先回到跟随游戏。
         languageMode = Lang.normalizeMode(P.getProperty("languageMode"));
         syncLanguage(null);
@@ -92,6 +94,7 @@ public final class Settings {
             P.setProperty("heatRadius", String.valueOf(heatmapRadius));
             P.setProperty("uiScale", String.valueOf(uiScalePercent));
             P.setProperty("decorations", String.valueOf(decorations));
+            P.setProperty("panelStyle", panelStyle.id());
             P.remove("language");
             P.setProperty("languageMode", languageMode);
             try (var writer = Files.newBufferedWriter(file(), StandardCharsets.UTF_8)) {

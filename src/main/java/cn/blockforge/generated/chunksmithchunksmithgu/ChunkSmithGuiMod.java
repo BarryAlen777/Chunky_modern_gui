@@ -1,6 +1,7 @@
 package cn.blockforge.generated.chunksmithchunksmithgu;
 
 import cn.blockforge.generated.chunksmithchunksmithgu.net.Net;
+import cn.blockforge.generated.chunksmithchunksmithgu.net.TaskProgressNet;
 import net.minecraftforge.eventbus.api.IEventBus;
 import net.minecraftforge.fml.common.Mod;
 import net.minecraftforge.fml.javafmlmod.FMLJavaModLoadingContext;
@@ -27,6 +28,7 @@ public final class ChunkSmithGuiMod {
         // —— 公共初始化（客户端 / 服务端都要） ——
         Settings.load();
         Net.register(modBus);      // 注册面板的网络通道（握手 / 热力图）
+        TaskProgressNet.register();
 
         // —— 客户端初始化 ——
         // 不在这里写 LogCapture.init() / ClientKeys.init()：那会让服务端也去解析

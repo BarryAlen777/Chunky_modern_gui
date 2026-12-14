@@ -41,6 +41,7 @@ public final class CommandRunner {
     /** 通用“两阶段”挂账：设置已发出，等窗口内无错误再补发 finalCmd。 */
     private static final class PendingSeq {
         final String finalCmd;
+        final String world = PanelState.world;
         final long sentMs = System.currentTimeMillis();
         final Set<String> awaiting = new HashSet<>();
         PendingSeq(List<String> lines, String cmd) {
@@ -51,6 +52,14 @@ public final class CommandRunner {
             }
         }
     }
+
+    private static final long CANCEL_WINDOW_MS = 15_000;
+    private record CancelRequest(String root, String world, long sentAt, boolean ready) {}
+    private static CancelRequest cancelRequest;
+    private static final long START_REPLY_MS = 10_000;
+    private static final long START_CONFIRM_MS = 30_000;
+    private record StartRequest(String root, String world, long deadline, boolean ready) {}
+    private static StartRequest startRequest;
 
     private static String chunkyTrimWorld;
     private static long chunkyTrimRequestedAt;
@@ -66,14 +75,115 @@ public final class CommandRunner {
         pendingSet = null;
         pendingTrim = pendingStart = null;
         clearChunkyTrimTracking();
+        discardCancel();
+        discardStartChoice();
+    }
+
+    public static void discardCancel() { cancelRequest = null; }
+
+    public enum StartStage { NONE, WAITING, CHOICE }
+
+    public static void discardStartChoice() { startRequest = null; }
+
+    public static StartStage startStage(String world) {
+        var request = startRequest;
+        if (request == null || !PrereqStatus.isChunky() || !request.root.equals(PrereqStatus.rootCommand)
+                || !request.world.equals(world) || System.currentTimeMillis() >= request.deadline) return StartStage.NONE;
+        return request.ready ? StartStage.CHOICE : StartStage.WAITING;
+    }
+
+    public static boolean confirmNewStart(String world) {
+        PrereqStatus.refreshTree();
+        if (startStage(world) != StartStage.CHOICE || !PrereqStatus.supports("confirm")
+                || cancelStage(world) != 0 || isStartPending() || isTrimPending()) return false;
+        return sendCheckedConfirm();
+    }
+
+    static boolean isStartChoicePrompt(String lower, String prefix, String root) {
+        if (!lower.startsWith(prefix)) return false;
+        String body = lower.substring(prefix.length()).stripLeading();
+        return (body.startsWith("a task was already started for this world.")
+                || body.startsWith("该世界已经有一个已开始的预生成任务，")
+                || body.startsWith("該世界已經有一個已開始的預生成任務，"))
+                && mentionsCommand(body, root, "continue") && mentionsCommand(body, root, "confirm");
+    }
+
+    static void trackChunkyStart(String root, String world) {
+        clearChunkyTrimTracking();
+        startRequest = new StartRequest(root, world, System.currentTimeMillis() + START_REPLY_MS, false);
+    }
+
+    /** 只把本面板刚发送的 start 关联到旧任务提示；轮询的“无任务”不能覆盖它。 */
+    static void observeStartReply(String text, String lower, String prefix) {
+        var request = startRequest;
+        StartStage stage = startStage(PanelState.world);
+        if (stage == StartStage.NONE || !lower.startsWith(prefix)) return;
+        if (isStartChoicePrompt(lower, prefix, request.root)) {
+            if (stage == StartStage.WAITING) {
+                startRequest = new StartRequest(request.root, request.world, System.currentTimeMillis() + START_CONFIRM_MS, true);
+                ChunkyTasks.savedTaskFound(request.world, text);
+            }
+        } else if (mentionsCommand(lower, request.root, "confirm") || isChunkyTrimStart(lower, request.world)
+                || ChunkyTasks.reportsRunning(lower, request.world)) {
+            discardStartChoice();
+        }
+    }
+
+    private static boolean mentionsCommand(String body, String root, String sub) {
+        return java.util.regex.Pattern.compile("/" + java.util.regex.Pattern.quote(root) + "\\s+" + sub
+                + "(?=['\"」’。.!！\\s]|$)").matcher(body).find();
+    }
+
+    private static boolean sendCheckedConfirm() {
+        return send(CommandBuilder.command("confirm"), true, false, true);
+    }
+
+    private static CancelRequest currentCancel(String world) {
+        var request = cancelRequest;
+        return request != null && request.world.equals(world) && request.root.equals(PrereqStatus.rootCommand)
+                && System.currentTimeMillis() - request.sentAt < CANCEL_WINDOW_MS ? request : null;
+    }
+
+    public static int cancelStage(String world) {
+        var request = currentCancel(world);
+        return request == null ? 0 : request.ready ? 2 : 1;
     }
 
     public static boolean requestCancel(String world) {
-        if (pendingStart != null || pendingTrim != null || !PrereqStatus.supports("confirm")) return false;
+        PrereqStatus.refreshTree();
+        if (currentCancel(world) != null || pendingStart != null || pendingTrim != null
+                || !PrereqStatus.supports("confirm") || !PrereqStatus.supports("cancel")) return false;
         if (PrereqStatus.usesDimensionIds() && !CommandBuilder.validWorld(world)) return false;
         if (!send(CommandBuilder.taskCommand("cancel", world))) return false;
         clearChunkyTrimTracking();
+        cancelRequest = new CancelRequest(PrereqStatus.rootCommand, world, System.currentTimeMillis(), false);
         return true;
+    }
+
+    public static boolean confirmCancel(String world) {
+        PrereqStatus.refreshTree();
+        if (cancelStage(world) != 2 || !PrereqStatus.supports("cancel") || isStartPending() || isTrimPending()) return false;
+        return sendCheckedConfirm();
+    }
+
+    /** 共享 confirm 只能凭取消专用回包解锁；不能拿清理、启动或泛用确认提示代替。 */
+    static boolean isCancelPrompt(String lower, String prefix, String root) {
+        if (!lower.startsWith(prefix)) return false;
+        String body = lower.substring(prefix.length()).stripLeading();
+        return (body.startsWith("cancelled tasks cannot be continued.")
+                || body.startsWith("被取消的任务将无法继续。") || body.startsWith("被取消的任務將無法繼續。"))
+                && mentionsCommand(body, root, "confirm");
+    }
+
+    static void observeCancelReply(String lower, String prefix) {
+        var request = currentCancel(PanelState.world);
+        if (request == null || !lower.startsWith(prefix)) return;
+        if (isCancelPrompt(lower, prefix, request.root)) {
+            // 已确认的入站提示可以重放，但绝不延长原始请求的时间窗。
+            cancelRequest = new CancelRequest(request.root, request.world, request.sentAt, true);
+        } else if (lower.contains(" confirm") || lower.contains("cancel") || lower.contains("取消")) {
+            discardCancel();
+        }
     }
 
     public static boolean requestDimensionTrim() {
@@ -89,6 +199,8 @@ public final class CommandRunner {
 
     /** 只识别用户手动发送的确认，用于避免把 Chunky 的清理开始回报显示成生成。 */
     static void observeManualCommand(String message) {
+        discardCancel();
+        discardStartChoice();
         if (chunkyTrimWorld == null) return;
         if (message.strip().matches("/(?:chunky|chunksmith|cs|cy)\\s+confirm")
                 && System.currentTimeMillis() - chunkyTrimRequestedAt < 60_000) {
@@ -168,13 +280,29 @@ public final class CommandRunner {
     }
 
     private static boolean send(String cmd, boolean logIt, boolean checkedTrimRequest) {
+        return send(cmd, logIt, checkedTrimRequest, false);
+    }
+
+    private static boolean send(String cmd, boolean logIt, boolean checkedTrimRequest, boolean checkedConfirm) {
+        return send(cmd, logIt, checkedTrimRequest, checkedConfirm, null);
+    }
+
+    private static boolean send(String cmd, boolean logIt, boolean checkedTrimRequest, boolean checkedConfirm, String checkedStartWorld) {
         Minecraft mc = Minecraft.getInstance();
         if (mc.player == null || mc.getConnection() == null) return false;
         PrereqStatus.refreshTree();
         String[] parts = cmd.split("\\s+");
         if (parts.length < 2 || !parts[0].equals(PrereqStatus.rootCommand) || !PrereqStatus.supports(parts[1])) return false;
         if (checkedTrimRequest && (!PrereqStatus.usesDimensionIds() || !PrereqStatus.supports("confirm"))) return false;
-        if (!allowsPanelCommand(parts[1], PrereqStatus.usesDimensionIds(), checkedTrimRequest)) return false;
+        if (!allowsPanelCommand(parts[1], PrereqStatus.usesDimensionIds(), checkedTrimRequest)
+                && !(checkedConfirm && parts.length == 2 && parts[1].equals("confirm"))) return false;
+        if (!parts[1].equals("progress")) {
+            discardCancel();
+            discardStartChoice();
+        }
+        if (PrereqStatus.isChunky() && parts[1].equals("start") && parts.length == 2 && checkedStartWorld != null) {
+            trackChunkyStart(parts[0], checkedStartWorld);
+        }
         mc.getConnection().sendCommand(cmd);
         if (PrereqStatus.usesDimensionIds() && parts[1].equals("progress")) ChunkyTasks.pollSent();
         if (logIt) PanelState.log(PanelState.Level.CMD, "/" + cmd);
@@ -198,6 +326,7 @@ public final class CommandRunner {
                     PanelState.processed = -1;
                     PanelState.total = -1;
                     PanelState.rate = -1;
+                    PanelState.speedHistory.clear();
                     PanelState.taskRawStatus = "";
                     PanelState.errors = 0; PanelState.warnings = 0;
                 }
@@ -270,6 +399,12 @@ public final class CommandRunner {
     public static void tick() {
         advance(pendingTrim, "清理");
         advance(pendingStart, "启动");
+        if (startRequest != null && System.currentTimeMillis() >= startRequest.deadline) {
+            PanelState.log(PanelState.Level.WARN, startRequest.ready
+                    ? "开始新任务的确认已过期，请重新点“开始生成”"
+                    : "未收到启动结果，请查看面板日志或刷新进度");
+            discardStartChoice();
+        }
         // set 确认超时不再静默丢弃（报告 P1-7）：明确告诉用户这次结果，别让人以为有备份
         PendingSet ps = pendingSet;
         if (ps != null && System.currentTimeMillis() - ps.sentMs > SET_PENDING_MS) {
@@ -304,7 +439,11 @@ public final class CommandRunner {
             PanelState.log(PanelState.Level.WARN, what + "已中止：连接已断开");
             return;
         }
-        if (send(p.finalCmd)) PanelState.log(PanelState.Level.INFO, "范围设置未被服务端拒绝，已发送 " + p.finalCmd);
+        if (PrereqStatus.usesDimensionIds() && !p.world.equals(PanelState.world)) {
+            PanelState.log(PanelState.Level.WARN, "启动已中止：已切换维度");
+            return;
+        }
+        if (send(p.finalCmd, true, false, false, p.world)) PanelState.log(PanelState.Level.INFO, "范围设置未被服务端拒绝，已发送 " + p.finalCmd);
         else PanelState.log(PanelState.Level.WARN, what + "已中止：指令当前不可用");
     }
 

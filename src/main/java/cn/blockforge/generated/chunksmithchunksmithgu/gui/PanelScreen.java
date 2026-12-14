@@ -7,6 +7,7 @@ import cn.blockforge.generated.chunksmithchunksmithgu.CommandBuilder;
 import cn.blockforge.generated.chunksmithchunksmithgu.CommandRunner;
 import cn.blockforge.generated.chunksmithchunksmithgu.Lang;
 import cn.blockforge.generated.chunksmithchunksmithgu.PanelState;
+import cn.blockforge.generated.chunksmithchunksmithgu.PanelStyle;
 import cn.blockforge.generated.chunksmithchunksmithgu.PrereqStatus;
 import cn.blockforge.generated.chunksmithchunksmithgu.Settings;
 import cn.blockforge.generated.chunksmithchunksmithgu.net.Net;
@@ -52,7 +53,8 @@ public class PanelScreen extends Screen {
     private PrereqStatus.Backend shownBackend;
     private String shownRoot;
     private boolean shownTrimAvailable;
-    private Widget.Button startBtn;
+    private Widget.Button startBtn, confirmNewStartBtn, continueSavedBtn;
+    private Widget.Label startChoiceHint;
     private static final List<String> TASK_COMMANDS = List.of("pause", "continue", "cancel", "progress");
     private final List<Widget.Button> taskButtons = new ArrayList<>();
 
@@ -87,6 +89,10 @@ public class PanelScreen extends Screen {
 
     // 任务页
     private Widget.ScrollText taskStatus;
+    private AtlasMap atlasMap;
+    private Widget.Button cancelTaskBtn, confirmCancelBtn;
+    private boolean hologramDrawer;
+    private Widget.Button hologramQuickAction;
 
     // 清理页
     private Widget.ScrollText trimTa;
@@ -180,6 +186,27 @@ public class PanelScreen extends Screen {
         return false;   // 后台正在生成时别把游戏暂停了
     }
 
+    @Override
+    public void tick() {
+        super.tick();
+        if (atlasMap != null) atlasMap.tick(Minecraft.getInstance());
+    }
+
+    @Override
+    public void removed() {
+        closeAtlasMap();
+        CommandRunner.discardCancel();
+        CommandRunner.discardStartChoice();
+        super.removed();
+    }
+
+    private void closeAtlasMap() {
+        if (atlasMap != null) {
+            atlasMap.close();
+            atlasMap = null;
+        }
+    }
+
     // ==================== 变换 ====================
 
     private void computeTransform() {
@@ -231,15 +258,21 @@ public class PanelScreen extends Screen {
             g.pose().scale((float) scale, (float) scale, 1f);
 
             Theme.drawPanel(g, 0, 0, VW, VH, now);
-            Theme.drawTitlePlate(g, VW / 2, 0, TAB_TITLE[tab.ordinal()]);
+            if (Theme.hologram()) HologramTheme.header(g, VW, TAB_TITLE[tab.ordinal()]);
+            else if (Theme.cyber()) CyberTheme.header(g, VW, tab.ordinal() + 1, TABS.length, TAB_TITLE[tab.ordinal()]);
+            else Theme.drawTitlePlate(g, VW / 2, 0, TAB_TITLE[tab.ordinal()]);
+            if (Theme.atlas()) drawAtlasHeader(g);
             drawStatusStrip(g);
+            if (Theme.cyber() && tab == Tab.TASK) CyberDashboard.draw(g, now);
+            boolean projection = Theme.hologram() && tab == Tab.TASK;
+            if (projection) HologramProjection.draw(g, now, hologramDrawer);
 
             for (Widget w : chrome) if (w.visible) w.render(g, (int) vx, (int) vy, dt);
             for (Widget w : widgets) if (w.visible) w.render(g, (int) vx, (int) vy, dt);
 
-            drawPanelExtras(g, now);
+            if (!projection) drawPanelExtras(g, now);
 
-            if (Settings.particles) {
+            if (Settings.particles && !Theme.cyber() && !Theme.hologram()) {
                 GuiParticles.tickRender(g, 0, 0, VW, VH, PanelState.task == PanelState.Task.RUNNING, now);
             }
             drawToast(g, now);
@@ -255,7 +288,7 @@ public class PanelScreen extends Screen {
      */
     @Override
     public void renderBackground(GuiGraphics g) {
-        g.fill(0, 0, this.width, this.height, 0x90000000);
+        g.fill(0, 0, this.width, this.height, Theme.hologram() ? 0x25081120 : 0x90000000);
     }
 
     /**
@@ -265,9 +298,11 @@ public class PanelScreen extends Screen {
      */
     private void maybeAutoRefresh(long now) {
         int sec = Settings.progressRefreshSec;
-        if (PanelState.task == PanelState.Task.RUNNING || PanelState.task == PanelState.Task.PAUSED) {
+        boolean unknown = PrereqStatus.usesDimensionIds() && PanelState.task == PanelState.Task.STOPPED;
+        if (PanelState.task == PanelState.Task.RUNNING || PanelState.task == PanelState.Task.PAUSED || unknown) {
             if (sec <= 0 || !PrereqStatus.prereqOk()) return;
-            if (now - lastAutoRefreshMs < sec * 1000L) return;
+            // 结果未确认时也低频复查；后来重新收到进度，不用等玩家点手动刷新。
+            if (now - lastAutoRefreshMs < (unknown ? Math.max(15, sec) : sec) * 1000L) return;
             lastAutoRefreshMs = now;
             CommandRunner.sendQuiet(cs() + " progress");   // 自动轮询不进日志，免得刷屏
             return;
@@ -280,6 +315,13 @@ public class PanelScreen extends Screen {
         probeBudget--;
         nextProbeMs = now + 2000;
         CommandRunner.sendQuiet(cs() + " progress");
+    }
+
+    private void drawAtlasHeader(GuiGraphics g) {
+        Font f = Minecraft.getInstance().font;
+        String page = "0" + (tab.ordinal() + 1) + " / 0" + TABS.length;
+        g.drawString(f, Lang.t("群系地图册"), 24, 17, AtlasTheme.SOFT, false);
+        g.drawString(f, page, VW - 24 - f.width(page), 17, AtlasTheme.SOFT, false);
     }
 
     /** 标签条下方的一行前置状态：就绪绿色、缺失红色、版本不符橙色。 */
@@ -304,7 +346,7 @@ public class PanelScreen extends Screen {
                     : modeText("缺少指令：", "Missing commands: ") + missing);
             color = missing == null ? Theme.OK : Theme.WARN;
         }
-        g.drawString(f, fits(f, Lang.t(s), VW - 48), 24, 62, color, false);
+        g.drawString(f, fits(f, Lang.t(s), VW - 48), 24, 62, Theme.themed(color), false);
     }
 
     /** 一行放不下就截断加省略号（英文文案比中文长，长句会顶到面板外面去）。 */
@@ -330,8 +372,14 @@ public class PanelScreen extends Screen {
 
         long usedMb = (Runtime.getRuntime().totalMemory() - Runtime.getRuntime().freeMemory()) / (1024L * 1024L);
         // FPS/内存文本放在缩放信息文本（约到 x=350）之后、按钮组（x=528）之前，大缩放下也不重叠
-        g.drawString(f, "FPS " + mc.getFps(), 392, by + 4, Theme.INK_SOFT, false);
-        g.drawString(f, Lang.t("内存") + " " + usedMb + "MB", 448, by + 4, Theme.INK_SOFT, false);
+        int footerColor = Theme.atlas() ? AtlasTheme.SOFT : Theme.themed(Theme.INK_SOFT);
+        if (Theme.cyber()) {
+            String style = Lang.t(Settings.panelStyle.label());
+            g.drawString(f, style, 516 - f.width(style), by + 4, CyberTheme.LILAC, false);
+        } else {
+            g.drawString(f, "FPS " + mc.getFps(), 392, by + 4, footerColor, false);
+            g.drawString(f, Lang.t("内存") + " " + usedMb + "MB", 448, by + 4, footerColor, false);
+        }
     }
 
     private void drawToast(GuiGraphics g, long now) {
@@ -340,7 +388,7 @@ public class PanelScreen extends Screen {
         Font f = Minecraft.getInstance().font;
         int alpha = (int) (210 * Math.min(1.0, (toastUntil - now) / 600.0));
         alpha = Math.max(50, alpha);
-        int bg = (alpha << 24) | 0x2E1C0E;
+        int bg = (alpha << 24) | (Theme.hologram() ? 0x091B29 : Theme.cyber() ? 0x191827 : 0x2E1C0E);
         String msg = Lang.t(toastMsg);
         // 英文比中文长一大截，一句话常常比面板还宽；超宽就折行，别画到面板外面去
         List<String> rows = Widget.wrap(f, msg, VW - 90);
@@ -351,9 +399,9 @@ public class PanelScreen extends Screen {
         int h = rows.size() * lineH + 8;
         int x = (VW - w) / 2, y = VH - 58 - (h - 18);
         g.fill(x, y, x + w, y + h, bg);
-        Theme.stroke(g, x, y, x + w, y + h, Theme.GOLD);
+        Theme.stroke(g, x, y, x + w, y + h, Theme.accent());
         for (int i = 0; i < rows.size(); i++) {
-            g.drawString(f, rows.get(i), x + 9, y + 5 + i * lineH, 0xFFF7ECD2, false);
+            g.drawString(f, rows.get(i), x + 9, y + 5 + i * lineH, Theme.themed(Theme.TEXT_LIGHT), false);
         }
     }
 
@@ -457,7 +505,7 @@ public class PanelScreen extends Screen {
     private void buildChrome() {
         chrome.clear();
 
-        int tabW = 84, tabH = 20, gap = 4;
+        int tabW = Theme.cyber() || Theme.hologram() ? 98 : 84, tabH = 20, gap = 4;
         int total = TABS.length * tabW + (TABS.length - 1) * gap;
         int tx = (VW - total) / 2;
         for (int i = 0; i < TABS.length; i++) {
@@ -465,6 +513,10 @@ public class PanelScreen extends Screen {
             chrome.add(new TabButton(tx + i * (tabW + gap), 40, tabW, tabH, TAB_LABEL[i], t, () -> switchTab(t)));
         }
 
+        scaleInfoLb = null;
+        playPauseBtn = null;
+        playPauseHint = null;
+        if (Theme.hologram() && tab == Tab.TASK) return;
         int by = VH - 30;
         chrome.add(new Widget.Label(20, by + 4, "界面大小", false));
 
@@ -519,13 +571,16 @@ public class PanelScreen extends Screen {
     private Widget.Label iconHint(int btnX, String text) {
         Font f = Minecraft.getInstance().font;
         Widget.Label lb = new Widget.Label(btnX + (24 - f.width(Lang.t(text))) / 2, VH - 12, text, false);
-        lb.colorOverride = 0xFFF0D9AE;
+        lb.colorOverride = Theme.hologram() ? HologramTheme.SOFT : Theme.cyber() ? CyberTheme.SOFT
+                : Theme.atlas() ? AtlasTheme.SOFT : 0xFFF0D9AE;
         return lb;
     }
 
     private void switchTab(Tab t) {
         if (tab == t) return;
         tab = t;
+        hologramDrawer = false;
+        if (Theme.hologram()) buildChrome();
         buildTab();
         if (t == Tab.TASK && PanelState.task != PanelState.Task.RUNNING) {
             // 用户主动来看任务页，立刻核一次服务端状态
@@ -555,10 +610,11 @@ public class PanelScreen extends Screen {
         @Override
         public void render(GuiGraphics g, int mx, int my, float dt) {
             boolean sel = PanelScreen.this.tab == target;
-            Theme.buttonFace(g, x, y, w, h, contains(mx, my), sel, true, false);
+            Theme.tabFace(g, x, y, w, h, contains(mx, my), sel);
             Font f = Minecraft.getInstance().font;
-            g.drawString(f, Lang.t(text), x + (w - f.width(Lang.t(text))) / 2, y + (h - 8) / 2, sel ? Theme.INK : Theme.LABEL, false);
-            if (sel) g.fill(x + 3, y + h - 2, x + w - 3, y + h - 1, Theme.GOLD);
+            String label = Lang.t(text);
+            g.drawString(f, label, x + (w - f.width(label)) / 2, y + (h - 8) / 2,
+                    sel ? Theme.paperInk() : Theme.paperLabel(), false);
         }
 
         @Override
@@ -575,6 +631,7 @@ public class PanelScreen extends Screen {
     // ==================== 各标签页内容 ====================
 
     private void buildTab() {
+        closeAtlasMap();
         widgets.clear();
         focus = null;
         // 控件是新建的，强制 updateDynamic 重新灌入行列表
@@ -586,7 +643,11 @@ public class PanelScreen extends Screen {
         restoreBtn = null;
         taskStatus = null;
         taskButtons.clear();
-        startBtn = null;
+        cancelTaskBtn = confirmCancelBtn = hologramQuickAction = null;
+        if (tab != Tab.TASK) CommandRunner.discardCancel();
+        startBtn = confirmNewStartBtn = continueSavedBtn = null;
+        startChoiceHint = null;
+        if (tab != Tab.GENERATE && tab != Tab.TASK) CommandRunner.discardStartChoice();
         trimTa = null;
         trimConfirmToggle = null;
         trimRunBtn = null;
@@ -673,17 +734,14 @@ public class PanelScreen extends Screen {
             manualPreviewLines = new ArrayList<>(ls);
             if (previewLb != null) previewLb.text = previewCaption();
             if (restoreBtn != null) restoreBtn.active = true;
+            onGenParamChange();
         };
         // 恢复跟随表单时同步一次当前内容
         if (manualPreviewLines != null) previewTa.setLines(manualPreviewLines);
         else refreshPreview();
         widgets.add(previewTa);
 
-        Widget.Button start = new Widget.Button(xR, 286, wR, 22, "开始生成");
-        start.iconPath = Icons.PLAY;
-        start.onPress = this::doStart;
-        startBtn = start;
-        widgets.add(start);
+        addStartControls(xR, 286, wR, 22, 338);
 
         int third = (wR - 12) / 3;
         Widget.Button copy = new Widget.Button(xR, 314, third, 18, "复制命令");
@@ -709,7 +767,7 @@ public class PanelScreen extends Screen {
         restoreBtn.active = manualPreviewLines != null;
         restoreBtn.onPress = () -> {
             manualPreviewLines = null;
-            refreshPreview();
+            onGenParamChange();
             if (previewLb != null) previewLb.text = previewCaption();
             restoreBtn.active = false;
             toast("预览已恢复为跟随表单");
@@ -718,9 +776,30 @@ public class PanelScreen extends Screen {
     }
 
     private void addDimensionPicker(int x, int y, int width, Runnable onChange) {
+        addDimensionPicker(x, y, width, onChange, false);
+    }
+
+    private void addDimensionPicker(int x, int y, int width, Runnable onChange, boolean compact) {
+        String title = compact ? "任务维度"
+                : modeText("维度（例如主世界或下界）", "Dimension (e.g. Overworld or Nether)");
+        widgets.add(new Widget.Label(x, y, title, false));
+        addDimensionCycle(x, y + 11, width, 16, onChange, compact);
+    }
+
+    private static String dimensionName(String dim) {
+        return switch (dim) {
+            case "minecraft:overworld" -> modeText("主世界", "Overworld");
+            case "minecraft:the_nether" -> modeText("下界", "Nether");
+            case "minecraft:the_end" -> modeText("末地", "The End");
+            default -> dim;
+        };
+    }
+
+    private void addDimensionCycle(int x, int y, int width, int height, Runnable onChange, boolean compact) {
         List<String> dims = PrereqStatus.dimensions();
-        widgets.add(new Widget.Label(x, y, modeText("维度（例如主世界或下界）", "Dimension (e.g. Overworld or Nether)"), false));
-        Widget.Cycle picker = new Widget.Cycle(x, y + 11, width, 16, "", dims, dims, Math.max(0, dims.indexOf(PanelState.world)));
+        List<String> names = compact ? dims.stream().map(PanelScreen::dimensionName).toList() : dims;
+        Widget.Cycle picker = new Widget.Cycle(x, y, width, height, "", dims, names, Math.max(0, dims.indexOf(PanelState.world)));
+        picker.cyberLeading = compact;
         picker.onChange = i -> {
             PanelState.world = picker.value();
             if (PrereqStatus.usesDimensionIds()) ChunkyTasks.select(PanelState.world);
@@ -757,6 +836,7 @@ public class PanelScreen extends Screen {
      */
     private void onGenParamChange() {
         refreshPreview();
+        CommandRunner.discardStartChoice();
         if (CommandRunner.isStartPending()) {
             CommandRunner.cancelStartPending("生成参数已改动，重新点“开始生成”");
             toast("参数改过了，这次启动已取消，请重新点“开始生成”");
@@ -769,8 +849,35 @@ public class PanelScreen extends Screen {
         return CommandBuilder.buildSequence();
     }
 
+    private void addStartControls(int x, int y, int w, int h, int hintY) {
+        startBtn = new Widget.Button(x, y, w, h, "开始生成");
+        startBtn.iconPath = Icons.PLAY;
+        startBtn.onPress = this::doStart;
+        widgets.add(startBtn);
+        if (!PrereqStatus.isChunky()) return;
+
+        int half = (w - 6) / 2;
+        continueSavedBtn = new Widget.Button(x, y, half, h, "继续旧任务");
+        continueSavedBtn.stone = true;
+        continueSavedBtn.onPress = () -> {
+            if (CommandRunner.startStage(PanelState.world) == CommandRunner.StartStage.CHOICE)
+                sendTaskAction("continue", "已发送继续");
+        };
+        confirmNewStartBtn = new Widget.Button(x + half + 6, y, w - half - 6, h, "确认新任务");
+        confirmNewStartBtn.onPress = () -> {
+            if (CommandRunner.confirmNewStart(PanelState.world)) toast("已确认新任务，等待启动结果");
+            else toast("确认已失效，请重新点“开始生成”");
+        };
+        startChoiceHint = new Widget.Label(x, hintY, "有旧任务，继续或替换？", false);
+        startChoiceHint.visible = continueSavedBtn.visible = confirmNewStartBtn.visible = false;
+        widgets.add(continueSavedBtn);
+        widgets.add(confirmNewStartBtn);
+        widgets.add(startChoiceHint);
+    }
+
     private void doStart() {
-        if (CommandRunner.isStartPending() || CommandRunner.isTrimPending()) {
+        if (CommandRunner.startStage(PanelState.world) != CommandRunner.StartStage.NONE
+                || CommandRunner.isStartPending() || CommandRunner.isTrimPending()) {
             toast("上一条两阶段指令还在等服务端确认，稍等一下再点");
             return;
         }
@@ -840,6 +947,15 @@ public class PanelScreen extends Screen {
 
     // ---- 任务页 ----
     private void buildTask() {
+        if (Theme.hologram()) {
+            buildHologramTask();
+            return;
+        }
+        if (Theme.cyber()) {
+            addTaskStatus(36, 322, 399, 33, false);
+            buildTaskControls(469, 102, 156, 18, 23, 274, 310, true);
+            return;
+        }
         int x0 = 28, cw = 372;
         int y = 76;
         // 总进度：没有任务时画成空条（不跑流水灯），只有任务在跑但数字还没来时才是“未知”
@@ -860,50 +976,110 @@ public class PanelScreen extends Screen {
                 () -> PanelState.rate < 0 ? "--" : String.format("%.1f 区块/秒", PanelState.rate)));
 
         widgets.add(new Widget.Label(x0, 240, "最近状态与异常", false));
-        taskStatus = new Widget.ScrollText(x0, 252, cw, 110);
-        // 任务页这几行是面板自己写的状态文案，跟着面板语言走（日志页不翻，那里是服务端原话）
+        boolean atlas = Theme.atlas();
+        addTaskStatus(x0, 252, atlas ? cw - 134 : cw, 110, atlas);
+        if (atlas) {
+            atlasMap = new AtlasMap(x0 + cw - 122, 252);
+            widgets.add(atlasMap);
+        }
+        buildTaskControls(416, 76, 216, 24, 30, 296, 330, false);
+    }
+
+    private void buildHologramTask() {
+        int footerY = 370;
+        widgets.add(new Widget.Label(24, footerY + 5, "任务维度", false));
+        Font font = Minecraft.getInstance().font;
+        int dimX = 24 + font.width(Lang.t("任务维度")) + 9;
+        if (PrereqStatus.usesDimensionIds()) {
+            addDimensionCycle(dimX, footerY, 278 - dimX, 19, () -> {
+                CommandRunner.discardCancel();
+                onGenParamChange();
+            }, true);
+        } else {
+            widgets.add(new Widget.Label(dimX, footerY + 5, fits(font, dimensionName(PanelState.world), 278 - dimX), false));
+        }
+
+        if (hologramDrawer) {
+            addTaskStatus(43, 110, 365, 220, false);
+            buildTaskControls(430, 110, 186, 20, 25, 0, 288, false);
+            startBtn.hologramPrimary = true;
+            if (confirmNewStartBtn != null) confirmNewStartBtn.hologramPrimary = true;
+        } else {
+            hologramQuickAction = new Widget.Button(288, footerY, 119, 19, "开始生成");
+            hologramQuickAction.hologramPrimary = true;
+            hologramQuickAction.onPress = () -> {
+                switch (PanelState.task) {
+                    case RUNNING -> sendTaskAction("pause", "已发送暂停");
+                    case PAUSED -> sendTaskAction("continue", "已发送继续");
+                    default -> {
+                        hologramDrawer = true;
+                        buildTab();
+                        doStart();
+                    }
+                }
+            };
+            widgets.add(hologramQuickAction);
+        }
+        Widget.Button more = new Widget.Button(414, footerY, 112, 19, hologramDrawer ? "返回投影" : "更多操作");
+        more.onPress = () -> {
+            hologramDrawer = !hologramDrawer;
+            buildTab();
+        };
+        widgets.add(more);
+        Widget.Button close = new Widget.Button(533, footerY, 103, 19, "关闭投影");
+        close.onPress = this::onClose;
+        widgets.add(close);
+    }
+
+    private void addTaskStatus(int x, int y, int w, int h, boolean paper) {
+        taskStatus = new Widget.ScrollText(x, y, w, h);
+        taskStatus.paper = paper;
         taskStatus.translate = true;
         widgets.add(taskStatus);
+    }
 
-        int bx = 416, bw = 216;
-        int by = 76, pitch = 30;
-        Widget.Button forceStart = new Widget.Button(bx, by, bw, 24, "开始生成");
-        forceStart.iconPath = Icons.PLAY;
-        forceStart.onPress = this::doStart;
-        startBtn = forceStart;
-        widgets.add(forceStart);
-        Widget.Button pause = new Widget.Button(bx, by += pitch, bw, 24, "暂停生成");
+    private void buildTaskControls(int bx, int by, int bw, int bh, int pitch, int dimY, int hintY, boolean cyber) {
+        addStartControls(bx, by, bw, bh, hintY);
+        startBtn.cyberLeading = true;
+        if (confirmNewStartBtn != null) confirmNewStartBtn.cyberPrimary = true;
+        Widget.Button pause = new Widget.Button(bx, by += pitch, bw, bh, "暂停生成");
         pause.iconPath = Icons.PAUSE;
         pause.onPress = () -> sendTaskAction("pause", "已发送暂停");
         taskButtons.add(pause);
         widgets.add(pause);
-        Widget.Button resume = new Widget.Button(bx, by += pitch, bw, 24, "继续生成");
+        Widget.Button resume = new Widget.Button(bx, by += pitch, bw, bh, "继续生成");
         resume.iconPath = Icons.PLAY;
         resume.onPress = () -> sendTaskAction("continue", "已发送继续");
         taskButtons.add(resume);
         widgets.add(resume);
-        Widget.Button cancel = new Widget.Button(bx, by += pitch, bw, 24, "取消生成");
+        Widget.Button cancel = new Widget.Button(bx, by += pitch, bw, bh, "取消生成");
         cancel.iconPath = Icons.STOP;
         cancel.textColor = Theme.DANGER;
         cancel.onPress = () -> {
             if (CommandRunner.requestCancel(PanelState.world))
-                toast(modeText("请在聊天栏核对取消提示，再确认。", "Check the cancellation prompt in chat before confirming."));
+                toast(modeText("已请求取消，请等面板内的确认按钮亮起。", "Cancel requested. Wait for the confirm button to unlock."));
             else toast(modeText("当前不能取消任务", "Cancel is unavailable."));
         };
         widgets.add(cancel);
         taskButtons.add(cancel);
-        Widget.Label hint = new Widget.Label(bx, (by += pitch) + 2,
-                modeText("仅按最新取消提示手动确认", "Confirm manually only after a cancel prompt"), false);
-        hint.colorOverride = Theme.INK_SOFT;
-        widgets.add(hint);
-        Widget.Button prog = new Widget.Button(bx, by += pitch, bw, 24, "刷新进度");
+        cancelTaskBtn = cancel;
+        confirmCancelBtn = new Widget.Button(bx, by += pitch, bw, bh, "确认取消生成");
+        confirmCancelBtn.active = false;
+        confirmCancelBtn.textColor = Theme.DANGER;
+        confirmCancelBtn.onPress = () -> {
+            if (CommandRunner.confirmCancel(PanelState.world))
+                toast(modeText("已发送确认取消，等待服务端结果。", "Cancellation confirmed; waiting for the server."));
+            else toast(modeText("确认已失效，请重新请求取消。", "Confirmation expired. Request cancellation again."));
+        };
+        widgets.add(confirmCancelBtn);
+        Widget.Button prog = new Widget.Button(bx, by += pitch, bw, bh, "刷新进度");
         prog.iconPath = Icons.REFRESH;
         prog.onPress = () -> {
             if (CommandRunner.send(CommandBuilder.command("progress"))) toast("已请求最新进度");
         };
         taskButtons.add(prog);
         widgets.add(prog);
-        Widget.Button clear = new Widget.Button(bx, by += pitch, bw, 24, "标记为已结束");
+        Widget.Button clear = new Widget.Button(bx, by += pitch, bw, bh, "标记为已结束");
         clear.stone = true;
         clear.onPress = () -> {
             if (PrereqStatus.usesDimensionIds()) ChunkyTasks.clearSelected();
@@ -912,8 +1088,20 @@ public class PanelScreen extends Screen {
         };
         widgets.add(clear);
 
-        if (PrereqStatus.usesDimensionIds()) addDimensionPicker(bx, 296, bw, () -> {});
-        widgets.add(new Widget.Label(bx, 330, modeText("没有运行任务不代表已完成。", "No running tasks does not mean completed."), false));
+        if (cyber) {
+            for (Widget.Button b : List.of(pause, resume, cancel, confirmCancelBtn, prog, clear)) b.cyberLeading = true;
+            confirmCancelBtn.iconPath = Icons.STOP;
+        }
+        if (dimY > 0 && PrereqStatus.usesDimensionIds()) addDimensionPicker(bx, dimY, bw, () -> {
+            CommandRunner.discardCancel();
+            onGenParamChange();
+        }, cyber);
+        if (cyber) {
+            widgets.add(new Widget.Label(bx, 329, modeText("取消需在面板内确认。", "Confirm cancellation here."), false));
+            widgets.add(new Widget.Label(bx, 344, modeText("未在运行不代表已完成。", "Not running ≠ complete."), false));
+        } else {
+            widgets.add(new Widget.Label(bx, 344, modeText("没有运行任务不代表已完成。", "No running tasks does not mean completed."), false));
+        }
     }
 
     // ---- 清理页 ----
@@ -1326,39 +1514,52 @@ public class PanelScreen extends Screen {
         };
         widgets.add(langCy);
 
-        Widget.Toggle particles = new Widget.Toggle(x0, 114, w0, 16, "运行粒子", Settings.particles);
+        List<PanelStyle> styles = List.of(PanelStyle.values());
+        Widget.Cycle theme = new Widget.Cycle(x0, 114, w0, 16, "面板主题  ",
+                styles.stream().map(PanelStyle::id).toList(), styles.stream().map(PanelStyle::label).toList(),
+                styles.indexOf(Settings.panelStyle));
+        theme.onChange = i -> {
+            Settings.panelStyle = styles.get(i);
+            Settings.save();
+            buildChrome();
+            toast("面板主题已切换");
+        };
+        widgets.add(theme);
+
+        Widget.Toggle particles = new Widget.Toggle(x0, 134, w0, 16, "运行粒子", Settings.particles);
         particles.onChange = b -> { Settings.particles = b; Settings.save(); };
         widgets.add(particles);
-        Widget.Toggle sounds = new Widget.Toggle(x0, 134, w0, 16, "完成提示音", Settings.sounds);
+        Widget.Toggle sounds = new Widget.Toggle(x0, 154, w0, 16, "完成提示音", Settings.sounds);
         sounds.onChange = b -> { Settings.sounds = b; Settings.save(); };
         widgets.add(sounds);
-        Widget.Toggle deco = new Widget.Toggle(x0, 154, w0, 16, "藤蔓角饰", Settings.decorations);
+        Widget.Toggle deco = new Widget.Toggle(x0, 174, w0, 16, "边角装饰", Settings.decorations);
         deco.onChange = b -> { Settings.decorations = b; Settings.save(); };
         widgets.add(deco);
 
-        widgets.add(new Widget.Label(x0, 176, "进度自动刷新（秒，0 = 关）", false));
-        Widget.Slider refresh = new Widget.Slider(x0, 188, 190, 16, 0, 60, Settings.progressRefreshSec, 1);
+        widgets.add(new Widget.Label(x0, 196, "进度自动刷新（秒，0 = 关）", false));
+        Widget.Slider refresh = new Widget.Slider(x0, 208, 190, 16, 0, 60, Settings.progressRefreshSec, 1);
         refresh.onChange = v -> { Settings.progressRefreshSec = v; Settings.save(); };
         widgets.add(refresh);
-        refreshLb = new Widget.Label(x0 + 198, 192, "", false);
+        refreshLb = new Widget.Label(x0 + 198, 212, "", false);
         widgets.add(refreshLb);
 
-        widgets.add(new Widget.Label(x0, 210, "热力图默认窗口（区块）", false));
-        Widget.Slider heatR = new Widget.Slider(x0, 222, 190, 16, 16, 256, Settings.heatmapRadius, 16);
+        widgets.add(new Widget.Label(x0, 230, "热力图默认窗口（区块）", false));
+        Widget.Slider heatR = new Widget.Slider(x0, 242, 190, 16, 16, 256, Settings.heatmapRadius, 16);
         heatR.onChange = v -> { Settings.heatmapRadius = v; Settings.save(); };
         widgets.add(heatR);
-        heatRadiusLb = new Widget.Label(x0 + 198, 226, "", false);
+        heatRadiusLb = new Widget.Label(x0 + 198, 246, "", false);
         widgets.add(heatRadiusLb);
 
-        Widget.Button save = new Widget.Button(x0, 244, 132, 20, "保存设置");
+        Widget.Button save = new Widget.Button(x0, 264, 132, 20, "保存设置");
         save.onPress = () -> { Settings.save(); toast("设置已保存"); };
         widgets.add(save);
-        Widget.Button def = new Widget.Button(x0 + 148, 244, 132, 20, "恢复默认");
+        Widget.Button def = new Widget.Button(x0 + 148, 264, 132, 20, "恢复默认");
         def.stone = true;
         def.onPress = () -> {
             Settings.particles = true;
             Settings.sounds = true;
             Settings.decorations = true;
+            Settings.panelStyle = PanelStyle.NATURAL;
             Settings.progressRefreshSec = 5;
             Settings.heatmapRadius = 128;
             // 界面大小也一并恢复（之前漏了这项，恢复默认后滑条还是老值）
@@ -1366,12 +1567,13 @@ public class PanelScreen extends Screen {
             pendingPercent = 100;
             if (scaleSlider != null) scaleSlider.value = 100;
             Settings.save();
+            buildChrome();
             buildTab();
             toast("已恢复默认设置");
         };
         widgets.add(def);
 
-        Widget.Button open = new Widget.Button(x0, 272, 280, 20, "打开面板文件夹");
+        Widget.Button open = new Widget.Button(x0, 292, 280, 20, "打开面板文件夹");
         open.iconPath = Icons.FOLDER;
         open.onPress = () -> {
             try {
@@ -1437,8 +1639,44 @@ public class PanelScreen extends Screen {
     private void updateDynamic() {
         long now = System.currentTimeMillis();
         for (int i = 0; i < taskButtons.size(); i++) taskButtons.get(i).active = PrereqStatus.supports(TASK_COMMANDS.get(i));
-        if (startBtn != null) startBtn.active = PrereqStatus.supports("start")
-                && !CommandRunner.isStartPending() && !CommandRunner.isTrimPending();
+        boolean cyberTask = Theme.cyber() && tab == Tab.TASK && !taskButtons.isEmpty();
+        if (cyberTask) {
+            taskButtons.get(0).cyberPrimary = PanelState.task == PanelState.Task.RUNNING;
+            taskButtons.get(1).cyberPrimary = PanelState.task == PanelState.Task.PAUSED;
+        }
+        if (confirmCancelBtn != null) {
+            int stage = CommandRunner.cancelStage(PanelState.world);
+            cancelTaskBtn.active &= PrereqStatus.supports("confirm") && stage == 0
+                    && !CommandRunner.isStartPending() && !CommandRunner.isTrimPending();
+            confirmCancelBtn.active = stage == 2 && PrereqStatus.supports("confirm") && PrereqStatus.supports("cancel");
+            confirmCancelBtn.label = stage == 1 ? "等待取消提示…" : "确认取消生成";
+        }
+        if (startBtn != null) {
+            var stage = CommandRunner.startStage(PanelState.world);
+            boolean waiting = CommandRunner.isStartPending() || stage == CommandRunner.StartStage.WAITING;
+            boolean showChoice = stage == CommandRunner.StartStage.CHOICE && confirmNewStartBtn != null;
+            startBtn.label = waiting ? "等待启动结果…" : "开始生成";
+            startBtn.visible = !showChoice;
+            startBtn.active = !showChoice && !waiting && !CommandRunner.isTrimPending() && PrereqStatus.supports("start");
+            if (confirmNewStartBtn != null) {
+                startChoiceHint.visible = continueSavedBtn.visible = confirmNewStartBtn.visible = showChoice;
+                continueSavedBtn.active = showChoice && PrereqStatus.supports("continue");
+                confirmNewStartBtn.active = showChoice && PrereqStatus.supports("confirm");
+            }
+        }
+        if (hologramQuickAction != null) {
+            PanelState.Task task = PanelState.task;
+            boolean running = task == PanelState.Task.RUNNING;
+            boolean paused = task == PanelState.Task.PAUSED;
+            boolean pending = CommandRunner.isStartPending()
+                    || CommandRunner.startStage(PanelState.world) != CommandRunner.StartStage.NONE;
+            hologramQuickAction.label = running ? "暂停生成" : paused ? "继续生成"
+                    : pending ? "等待启动结果…" : "开始生成";
+            hologramQuickAction.iconPath = running ? Icons.PAUSE : Icons.PLAY;
+            hologramQuickAction.active = running ? PrereqStatus.supports("pause")
+                    : paused ? PrereqStatus.supports("continue")
+                    : !pending && !CommandRunner.isTrimPending() && PrereqStatus.supports("start");
+        }
         if (playPauseBtn != null) {
             boolean running = PanelState.task == PanelState.Task.RUNNING;
             playPauseBtn.active = PrereqStatus.supports(running ? "pause" : "continue");
@@ -1530,8 +1768,13 @@ public class PanelScreen extends Screen {
         List<Widget.Line> out = new ArrayList<>();
         boolean idle = PanelState.task == PanelState.Task.NONE;
         out.add(new Widget.Line("状态：" + taskText(PanelState.task), Theme.TEXT_LIGHT));
-        out.add(new Widget.Line("已耗时：" + (idle ? "--" : Theme.fmtDuration(PanelState.elapsedNow())), Theme.TEXT_LIGHT));
-        out.add(new Widget.Line("预计剩余：" + (idle ? "--" : Theme.fmtDuration(PanelState.etaMs)), Theme.TEXT_LIGHT));
+        String elapsed = "已耗时：" + (idle ? "--" : Theme.fmtDuration(PanelState.elapsedNow()));
+        String remaining = "预计剩余：" + (idle ? "--" : Theme.fmtDuration(PanelState.etaMs));
+        if (Theme.cyber()) out.add(new Widget.Line(elapsed + "   ·   " + remaining, Theme.TEXT_LIGHT));
+        else {
+            out.add(new Widget.Line(elapsed, Theme.TEXT_LIGHT));
+            out.add(new Widget.Line(remaining, Theme.TEXT_LIGHT));
+        }
         // 当前任务计数与会话累计分开：清掉任务后不再显示“异常 N 条”的旧账（报告 P1-18）
         // 这句量词多，英语没有“条”这种量词，整句按语言各写一份，别靠词条拼
         String counts = Lang.english()

@@ -102,6 +102,9 @@ public abstract class Widget {
         public Runnable onPress = () -> { };
         public int textColor = Theme.BTN_TEXT;
         public boolean stone;                // 石质外观（重置/取消类）
+        public boolean cyberLeading;
+        public boolean cyberPrimary;
+        public boolean hologramPrimary;
         private long pressUntil;
 
         public Button(int x, int y, int w, int h, String label) {
@@ -121,18 +124,30 @@ public abstract class Widget {
         public void render(GuiGraphics g, int mx, int my, float dt) {
             boolean hov = contains(mx, my) && active;
             boolean down = System.currentTimeMillis() < pressUntil;
-            Theme.buttonFace(g, x, y, w, h, hov, down, active, stone);
+            boolean cyber = Theme.cyber(), hologram = Theme.hologram();
+            boolean leading = cyber && cyberLeading;
+            boolean danger = (cyber || hologram) && textColor == Theme.DANGER;
+            if (cyber) CyberTheme.button(g, x, y, w, h, hov, down, active, cyberPrimary, danger);
+            else if (hologram) HologramTheme.button(g, x, y, w, h, hov, down, active, hologramPrimary, danger);
+            else Theme.buttonFace(g, x, y, w, h, hov, down, active, stone);
             Font fnt = Minecraft.getInstance().font;
             String text = displayText();
             int iconW = iconPath != null ? 11 : 0;
-            int total = iconW + (iconW > 0 ? 4 : 0) + fnt.width(text);
-            int tx = x + (w - total) / 2;
-            int ty = y + (h - 8) / 2 + (down ? 1 : 0);
-            if (iconPath != null) {
-                Icons.draw(g, iconPath, tx, y + (h - iconW) / 2 + (down ? 1 : 0), iconW,
-                        active ? (stone ? Theme.STONE_BTN_TX : Theme.BTN_TEXT) : Theme.BTN_TEXT_OFF);
+            if (cyber || hologram) {
+                int limit = w - 12 - (iconW > 0 ? iconW + 4 : 0);
+                if (fnt.width(text) > limit) text = fnt.plainSubstrByWidth(text, Math.max(0, limit - fnt.width("…"))) + "…";
             }
-            int c = !active ? Theme.BTN_TEXT_OFF : (stone ? Theme.STONE_BTN_TX : textColor);
+            int total = iconW + (iconW > 0 ? 4 : 0) + fnt.width(text);
+            int tx = leading ? x + 8 : x + (w - total) / 2;
+            int ty = y + (h - 8) / 2 + (down ? 1 : 0);
+            int ink = Theme.buttonInk(stone);
+            int off = hologram ? HologramTheme.MUTED : cyber ? CyberTheme.MUTED : Theme.atlas() ? AtlasTheme.SOFT : Theme.BTN_TEXT_OFF;
+            int c = !active ? off : danger ? Theme.themed(Theme.DANGER) : cyber && cyberPrimary ? CyberTheme.MINT
+                    : hologram && hologramPrimary ? HologramTheme.CYAN
+                    : textColor == Theme.BTN_TEXT || stone ? ink : Theme.themed(textColor);
+            if (iconPath != null) {
+                Icons.draw(g, iconPath, tx, y + (h - iconW) / 2 + (down ? 1 : 0), iconW, cyber || hologram ? c : active ? ink : off);
+            }
             g.drawString(fnt, text, tx + iconW + (iconW > 0 ? 4 : 0), ty, c, false);
         }
 
@@ -289,7 +304,7 @@ public abstract class Widget {
         @Override
         public void render(GuiGraphics g, int mx, int my, float dt) {
             Theme.slot(g, x, y, w, h);
-            if (active && focused) Theme.stroke(g, x - 2, y - 2, x + w + 2, y + h + 2, Theme.FOCUS);
+            if (active && focused) Theme.stroke(g, x - 2, y - 2, x + w + 2, y + h + 2, Theme.focusColor());
             else if (!valid()) Theme.stroke(g, x, y, x + w, y + h, Theme.DANGER);
             Font font = Minecraft.getInstance().font;
             boolean blink = (System.currentTimeMillis() / 500) % 2 == 0;
@@ -305,7 +320,7 @@ public abstract class Widget {
                 g.drawString(font, shown, x + 4 - offset, y + (h - 8) / 2, active ? Theme.TEXT_LIGHT : Theme.BTN_TEXT_OFF, false);
                 if (focused && blink) {
                     int cx = x + 4 - offset + font.width(shown.substring(0, Math.min(caret, shown.length())));
-                    g.fill(cx, y + 3, cx + 1, y + h - 3, Theme.GOLD);
+                    g.fill(cx, y + 3, cx + 1, y + h - 3, Theme.accent());
                 }
             } finally {
                 g.disableScissor();
@@ -424,7 +439,7 @@ public abstract class Widget {
                 g.drawString(font, shown, x + 6, ty, lineColor(line), false);
                 if (idx == editLine && (System.currentTimeMillis() / 500) % 2 == 0) {
                     int cx = x + 6 + font.width(editBuf.substring(0, Math.min(caret, editBuf.length())));
-                    g.fill(cx, ty, cx + 1, ty + 9, Theme.GOLD);
+                    g.fill(cx, ty, cx + 1, ty + 9, Theme.accent());
                 }
             }
             } finally {
@@ -542,6 +557,8 @@ public abstract class Widget {
          * 日志页不翻——里面是服务端的原话和指令，翻了就成了“译制版日志”。
          */
         public boolean translate = false;
+        public boolean paper;
+        private List<Line> paperRows;
         private int scroll;
         private int lastVisible;
 
@@ -553,43 +570,65 @@ public abstract class Widget {
         public void setLines(List<Line> ls) {
             boolean atTop = scroll <= 0;
             lines = ls;
-            clampScroll();
+            paperRows = null;
+            if (!paper) clampScroll();
             if (atTop) scroll = 0;
         }
 
+        private List<Line> paperRows(Font font) {
+            if (paperRows == null) {
+                paperRows = new ArrayList<>();
+                for (Line ln : lines) {
+                    String line = translate ? Lang.t(ln.text) : ln.text;
+                    int color = ln.color == Theme.BTN_TEXT_OFF ? AtlasTheme.SOFT
+                            : ln.color == Theme.TEXT_LIGHT ? AtlasTheme.INK : 0xFF8E3D2F;
+                    for (String seg : wrap(font, line, Math.max(16, w - 12))) {
+                        paperRows.add(new Line(seg, color));
+                    }
+                }
+            }
+            return paperRows;
+        }
+
         private void clampScroll() {
-            scroll = Math.max(0, Math.min(scroll, Math.max(0, lines.size() - Math.max(1, lastVisible))));
+            int count = paperRows != null ? paperRows.size() : lines.size();
+            scroll = Math.max(0, Math.min(scroll, Math.max(0, count - Math.max(1, lastVisible))));
         }
 
         @Override
         public void render(GuiGraphics g, int mx, int my, float dt) {
-            Theme.slot(g, x, y, w, h);
+            boolean onPaper = paper && Theme.atlas();
+            if (onPaper) Theme.card(g, x, y, w, h);
+            else Theme.slot(g, x, y, w, h);
             Font font = Minecraft.getInstance().font;
             int lh = 12;
             int maxRows = Math.max(1, (h - 6) / lh);
             lastVisible = maxRows;
+            List<Line> display = onPaper ? paperRows(font) : lines;
             clampScroll();
             clipOn(g, x + 2, y + 2, x + w - 2, y + h - 2);
             try {
-                // 长行先折成多行再画，画不满就停——文字既不会溢出框，也不会被切掉半截
                 int innerW = Math.max(16, w - 12);
                 int row = 0;
-                for (int i = scroll; i < lines.size() && row < maxRows; i++) {
-                    Line ln = lines.get(i);
-                    String line = translate ? Lang.t(ln.text) : ln.text;
-                    for (String seg : wrap(font, line, innerW)) {
-                        if (row >= maxRows) break;
-                        g.drawString(font, seg, x + 6, y + 4 + row * lh, ln.color, false);
-                        row++;
+                for (int i = scroll; i < display.size() && row < maxRows; i++) {
+                    Line ln = display.get(i);
+                    if (onPaper) {
+                        g.drawString(font, ln.text, x + 6, y + 4 + row++ * lh, ln.color, false);
+                    } else {
+                        String line = translate ? Lang.t(ln.text) : ln.text;
+                        for (String seg : wrap(font, line, innerW)) {
+                            if (row >= maxRows) break;
+                            g.drawString(font, seg, x + 6, y + 4 + row++ * lh, Theme.onDark(ln.color), false);
+                        }
                     }
                 }
             } finally {
                 g.disableScissor();
             }
-            if (lines.size() > maxRows) {
-                int barH = Math.max(8, h * maxRows / lines.size());
-                int barY = y + (int) ((h - barH) * (scroll / (double) Math.max(1, lines.size() - maxRows)));
-                g.fill(x + w - 3, barY, x + w - 1, barY + barH, Theme.BTN_BORDER);
+            if (display.size() > maxRows) {
+                int barH = Math.max(8, h * maxRows / display.size());
+                int barY = y + (int) ((h - barH) * (scroll / (double) (display.size() - maxRows)));
+                g.fill(x + w - 3, barY, x + w - 1, barY + barH, onPaper ? AtlasTheme.EDGE : Theme.scrollThumb());
             }
         }
 
@@ -619,7 +658,7 @@ public abstract class Widget {
         @Override
         public void render(GuiGraphics g, int mx, int my, float dt) {
             Font f = Minecraft.getInstance().font;
-            int c = colorOverride != 0 ? colorOverride : (big ? Theme.INK : Theme.LABEL);
+            int c = colorOverride != 0 ? Theme.themed(colorOverride) : (big ? Theme.paperInk() : Theme.paperLabel());
             // 关掉字体阴影：面板按非整数倍整体缩放，1px 的影子会被放大成看得见的“第二层字”，
             // 中文笔画本来就密，重影一叠特别刺眼（用户反馈图 2 的图例文字）。
             g.drawString(f, Lang.t(text), x, y, c, false);
@@ -644,17 +683,22 @@ public abstract class Widget {
         public void render(GuiGraphics g, int mx, int my, float dt) {
             Font f = Minecraft.getInstance().font;
             Theme.card(g, x, y, w, h);
-            if (icon != null) Icons.draw(g, icon, x + 8, y + 8, 16, 0xFFFFFFFF);
-            g.drawString(f, Lang.t(title), x + 30, y + 6, Theme.INK, false);
+            if (icon != null) Icons.draw(g, icon, x + 8, y + 8, 16, Theme.atlas() ? AtlasTheme.MOSS : 0xFFFFFFFF);
+            g.drawString(f, Lang.t(title), x + 30, y + 6, Theme.paperInk(), false);
             String v = Lang.t(valueText == null ? "" : valueText.get());
-            g.drawString(f, v, x + w - 10 - f.width(v), y + 6, valueColor, false);
+            g.drawString(f, v, x + w - 10 - f.width(v), y + 6, valueColor == Theme.INK ? Theme.paperInk() : valueColor, false);
             int bx = x + 30, bw = w - 40;
             int by = y + h - 14;
             double fr = frac == null ? -1 : frac.getAsDouble();
-            Theme.slot(g, bx, by, bw, 9);
+            Theme.progressTrack(g, bx, by, bw, 9);
             if (fr >= 0) {
                 int fw = (int) ((bw - 2) * Math.min(1.0, Math.max(0.0, fr)));
                 if (fw > 0) Theme.barFill(g, bx + 1, by + 1, fw, 7, Theme.GREEN);
+            } else if (Theme.atlas()) {
+                // 未收到进度时只画刻线，不把动画误认成真实进度。
+                for (int i = 5; i < bw - 4; i += 8) {
+                    g.fill(bx + i, by + 3, bx + i + 1, by + 6, AtlasTheme.MOSS_LIGHT);
+                }
             } else {
                 long t = System.currentTimeMillis() / 40;
                 for (int i = 0; i < bw - 2; i += 8) {
@@ -693,14 +737,32 @@ public abstract class Widget {
             Theme.slot(g, x, ty, w, 6);
             int fw = (int) ((w - 4) * frac());
             if (fw > 0) Theme.barFill(g, x + 2, ty + 1, fw, 4, Theme.GREEN);
-            // 木质旋钮
             int kx = x + 2 + (int) ((w - 12) * frac());
+            if (Theme.hologram()) {
+                int c = (contains(mx, my) || dragging) && active ? HologramTheme.INK : HologramTheme.CYAN;
+                g.fill(kx + 3, ty - 2, kx + 6, ty + 8, c);
+                return;
+            }
+            if (Theme.cyber()) {
+                int c = (contains(mx, my) || dragging) && active ? CyberTheme.MINT : CyberTheme.TEAL;
+                g.fill(kx + 1, ty - 1, kx + 8, ty + 7, c);
+                g.fill(kx + 2, ty - 2, kx + 7, ty + 8, c);
+                return;
+            }
+            if (Theme.atlas()) {
+                g.fill(kx + 1, y + 3, kx + 8, y + h - 3, AtlasTheme.MOSS);
+                g.fill(kx + 3, y + 1, kx + 6, y + h - 1, AtlasTheme.MOSS);
+                if ((contains(mx, my) || dragging) && active) {
+                    Theme.stroke(g, kx - 1, y, kx + 10, y + h, AtlasTheme.MOSS_LIGHT);
+                }
+                return;
+            }
             g.fill(kx, y, kx + 9, y + h, Theme.BTN_BORDER);
             g.fill(kx + 1, y + 1, kx + 8, y + h - 1, 0xFF8A5A32);
             g.fill(kx + 2, y + 2, kx + 7, y + 4, 0xFFB07A45);
             g.fill(kx + 2, y + h - 4, kx + 7, y + h - 2, 0x66000000);
             if ((contains(mx, my) || dragging) && active) {
-                Theme.stroke(g, kx - 1, y - 1, kx + 10, y + h + 1, Theme.GOLD);
+                Theme.stroke(g, kx - 1, y - 1, kx + 10, y + h + 1, Theme.accent());
             }
         }
 

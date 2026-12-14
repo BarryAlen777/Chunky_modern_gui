@@ -59,6 +59,7 @@ public final class PanelState {
     public static volatile double percent = -1;         // -1 = 未知
     public static volatile long processed = -1, total = -1;
     public static volatile double rate = -1;            // chunks/s
+    public static final SpeedHistory speedHistory = new SpeedHistory(); // 旧版单任务 Chunksmith
     public static volatile long etaMs = -1;
     public static volatile long elapsedMs = -1;
     /** 当前任务的异常/警告计数（开始/清空任务时归零）。 */
@@ -86,6 +87,7 @@ public final class PanelState {
         processed = -1;
         total = -1;
         rate = -1;
+        speedHistory.clear();
         etaMs = -1;
         elapsedMs = -1;
         startedAtMs = 0;

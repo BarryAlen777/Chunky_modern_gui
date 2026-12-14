@@ -160,7 +160,12 @@ public final class LogCapture {
         boolean fresh = isReplyFresh();
         if (fresh && (lower.startsWith("[chunky]") || lower.startsWith("[chunksmith]")))
             CommandRunner.observeReply(lower);
-        boolean ownPrefix = lower.startsWith(PrereqStatus.isChunky() ? "[chunky]" : "[chunksmith]");
+        String ownTag = PrereqStatus.isChunky() ? "[chunky]" : "[chunksmith]";
+        boolean ownPrefix = lower.startsWith(ownTag);
+        if (ownPrefix) {
+            CommandRunner.observeStartReply(text, lower, ownTag);
+            CommandRunner.observeCancelReply(lower, ownTag);
+        }
         if (PrereqStatus.usesDimensionIds()) {
             if (ownPrefix && !CommandRunner.consumeChunkyTrimStart(lower)) {
                 ChunkyTasks.select(PanelState.world);
@@ -242,6 +247,7 @@ public final class LogCapture {
             completeNow();
         } else if (noTask && !cancelish && PanelState.task == PanelState.Task.RUNNING) {
             PanelState.task = PanelState.Task.STOPPED;
+            PanelState.speedHistory.breakLine();
             if (PanelState.startedAtMs > 0) PanelState.elapsedMs = System.currentTimeMillis() - PanelState.startedAtMs;
         }
 
@@ -398,6 +404,7 @@ public final class LogCapture {
             if (!(hasNumbers && now > PanelState.completeFlashUntilMs + 1000)) return;
             PanelState.task = PanelState.Task.RUNNING;
             PanelState.startedAtMs = now;
+            PanelState.speedHistory.clear();
             PanelState.elapsedMs = -1;
             PanelState.percent = -1;
             PanelState.processed = -1;
@@ -437,7 +444,10 @@ public final class LogCapture {
 
         if (cancelish || noTask) return;
         if (paused) {
-            if (PanelState.task == PanelState.Task.RUNNING) PanelState.task = PanelState.Task.PAUSED;
+            if (PanelState.task == PanelState.Task.RUNNING) {
+                PanelState.task = PanelState.Task.PAUSED;
+                PanelState.speedHistory.breakLine();
+            }
             return;
         }
         // “继续/恢复”后服务端回的运行中进度行：本地可能还停在 PAUSED，要跟回 RUNNING
@@ -451,6 +461,7 @@ public final class LogCapture {
             PanelState.elapsedMs = -1;
             PanelState.completeFlashUntilMs = 0;
         }
+        if (PanelState.task == PanelState.Task.RUNNING && rate >= 0) PanelState.speedHistory.add(now, rate);
         // 进度已经到头就直接收工，别等 “No tasks running.”（只认真正的进度行，防止被通知行里的数字误判）
         if (progressLine && PanelState.task == PanelState.Task.RUNNING
                 && (pct >= 100 || (proc >= 0 && PanelState.total > 0 && proc >= PanelState.total))) {

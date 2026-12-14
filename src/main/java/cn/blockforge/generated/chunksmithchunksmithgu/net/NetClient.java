@@ -44,6 +44,27 @@ public final class NetClient {
         }
     }
 
+    public static boolean canScanAtlas(Minecraft mc) {
+        return mc.getSingleplayerServer() != null || serverHasChannel();
+    }
+
+    public static int requestAtlas(Minecraft mc, String dim, int cx, int cz, int half) {
+        int id = Net.nextAtlasRequest();
+        var request = new Net.HeatmapC2S(id, dim, cx, cz, half);
+        var local = mc.getSingleplayerServer();
+        if (local != null) {
+            Net.scanAtlas(local, request, reply -> mc.execute(() -> Net.acceptAtlas(reply)));
+        } else {
+            try {
+                if (serverHasChannel()) Net.CHANNEL.sendToServer(request);
+                else Net.acceptAtlas(Net.deny(request, "服务端未提供区块存档"));
+            } catch (RuntimeException e) {
+                Net.acceptAtlas(Net.deny(request, "存档请求发送失败"));
+            }
+        }
+        return id;
+    }
+
     /** 客户端发起：单人直接本地扫；多人发请求给服务端。 */
     public static void requestHeatmap(String dim, int cx, int cz, int half) {
         int requestId = PanelState.nextHeatRequestId();

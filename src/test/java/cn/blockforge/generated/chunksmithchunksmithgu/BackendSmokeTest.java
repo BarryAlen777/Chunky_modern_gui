@@ -12,6 +12,12 @@ public final class BackendSmokeTest {
         expect(Lang.ZH.equals(Lang.resolve(Lang.AUTO, null)), "Chinese fallback when game language is unavailable");
         expect(Lang.EN.equals(Lang.resolve(Lang.EN, "zh_cn")), "explicit English overrides Chinese game");
         expect(Lang.ZH.equals(Lang.resolve(Lang.ZH, "en_us")), "explicit Chinese overrides English game");
+        expect(PanelStyle.fromId(null) == PanelStyle.NATURAL, "existing settings retain the natural theme");
+        expect(PanelStyle.fromId("unknown") == PanelStyle.NATURAL, "invalid theme falls back to natural");
+        expect(PanelStyle.fromId("hologram") == PanelStyle.HOLOGRAM, "saved hologram setting restores the projection");
+        for (PanelStyle style : PanelStyle.values()) {
+            expect(PanelStyle.fromId(style.id()) == style, "theme ID round trip");
+        }
 
         expect(PrereqStatus.detect(List.of("chunksmith")) == PrereqStatus.Backend.CHUNKSMITH, "Chunksmith");
         expect(PrereqStatus.detect(List.of("chunky")) == PrereqStatus.Backend.CHUNKY, "Chunky");
@@ -28,6 +34,14 @@ public final class BackendSmokeTest {
 
         String overworld = "minecraft:overworld", nether = "minecraft:the_nether";
         List<String> worlds = List.of(overworld, nether);
+        // region (-1,-1) 的右下角就是区块 (-1,-1)，不能误画到正坐标或相邻区块。
+        byte[] bitmap = new byte[128];
+        bitmap[127] = (byte) 0x80;
+        var save = new cn.blockforge.generated.chunksmithchunksmithgu.net.Net.AtlasCoverage(-1, overworld, -1, -1, 16,
+                "", java.util.Map.of(PanelState.pos(-1, -1), bitmap));
+        expect(save.saved(-1, -1) && !save.saved(-1, -2) && !save.saved(31, 31), "saved chunk bitmap uses signed region coordinates");
+        expect(save.covers(overworld, -17, -17, 15, 15) && !save.covers(nether, -17, -17, 15, 15)
+                && !save.covers(overworld, -18, -17, 15, 15), "atlas coverage is scoped to dimension and scan window");
         expect("chunky trim minecraft:the_nether ellipse -40 32 200 100 outside".equals(
                 CommandBuilder.dimensionTrimRequest("chunky", worlds, nether, "ellipse", -40, 32, 200, 100)), "full trim request with two radii");
         expect("chunky trim minecraft:overworld rectangle 0 0 200 200 outside".equals(
@@ -42,8 +56,13 @@ public final class BackendSmokeTest {
         expect("cs trim minecraft:the_nether ellipse -40 32 200 100 outside".equals(
                 CommandBuilder.dimensionTrimRequest("cs", worlds, nether, "ellipse", -40, 32, 200, 100)), "Chunksmith supports a full trim request");
         expect(!CommandRunner.allowsPanelCommand("trim", true, false) && CommandRunner.allowsPanelCommand("trim", true, true), "only validated trim sent in dimension mode");
-        expect(!CommandRunner.allowsPanelCommand("confirm", false, false) && !CommandRunner.allowsPanelCommand("confirm", true, true), "panel never sends shared confirm");
+        expect(!CommandRunner.allowsPanelCommand("confirm", false, false) && !CommandRunner.allowsPanelCommand("confirm", true, true), "generic panel commands cannot send shared confirm");
         expect(CommandRunner.allowsPanelCommand("cancel", true, false), "panel can still request cancellation");
+        expect(CommandRunner.isCancelPrompt("[chunky] cancelled tasks cannot be continued. to confirm, type '/chunky confirm'.", "[chunky]", "chunky"), "English Chunky cancellation prompt");
+        expect(CommandRunner.isCancelPrompt("[chunksmith] 被取消的任务将无法继续。请输入 '/cs confirm'。", "[chunksmith]", "cs"), "Chinese Chunksmith cancellation prompt");
+        expect(!CommandRunner.isCancelPrompt("[chunky] trimming cannot be undone. type '/chunky confirm'.", "[chunky]", "chunky"), "trim prompt cannot unlock cancellation");
+        expect(!CommandRunner.isCancelPrompt("[chunky] cancelled tasks cannot be continued. type '/chunky confirm'.", "[chunksmith]", "cs"), "another backend cannot unlock cancellation");
+        expect(!CommandRunner.isCancelPrompt("[chunky] cancelled tasks cannot be continued. type '/chunky confirm-all'.", "[chunky]", "chunky"), "longer command name is not shared confirm");
         PrereqStatus.backend = PrereqStatus.Backend.CHUNKSMITH;
         PrereqStatus.rootCommand = "cs";
         PrereqStatus.visibleSubcommands = java.util.Set.of("shape", "pause", "continue", "cancel");
@@ -60,30 +79,166 @@ public final class BackendSmokeTest {
         expect(ChunkyTasks.accept("[Chunky] Task running for minecraft:overworld. Processed: 80 chunks (20.00%), ETA: 0:00:20, Rate: 16.0 cps, Current: 1, 1", worlds), "English update");
         expect(ChunkyTasks.accept("[Chunky] 任务运行于世界 minecraft:the_nether。 处理了 50 个区块 (25,00%), 预计距完成还有: 0:00:10, 速率: 15,0 区块/秒, 当前区块进度: 1, 1", worlds), "Chinese update");
         expect(PanelState.processed == 80 && PanelState.total == 400 && PanelState.rate == 16, "isolated overworld metrics");
+        expect(ChunkyTasks.speedHistory(overworld).latest().rate() == 16
+                && ChunkyTasks.speedHistory(nether).latest().rate() == 15, "chart samples are scoped to dimension");
         ChunkyTasks.select(nether);
         expect(PanelState.processed == 50 && PanelState.percent == 25 && PanelState.rate == 15, "isolated nether metrics");
+        expect(new ChunkyTasks.Position(1, 1).equals(ChunkyTasks.position(nether)), "progress reports task chunk coordinates");
+        ChunkyTasks.accept("[Chunky] Task running for minecraft:overworld. Processed: 80 chunks (20.00%), Current: -12, -37", worlds);
+        expect(new ChunkyTasks.Position(-12, -37).equals(ChunkyTasks.position(overworld)), "negative task coordinates stay in their dimension");
         ChunkyTasks.accept("[Chunky] Task paused for minecraft:the_nether.", worlds);
         ChunkyTasks.accept("[Chunky] No tasks running.", worlds);
         expect(PanelState.task == PanelState.Task.PAUSED, "no task does not complete paused task");
+        expect(ChunkyTasks.speedHistory(nether).latest().rate() == 15, "pause keeps the last genuine rate");
         ChunkyTasks.select(overworld);
-        expect(PanelState.task == PanelState.Task.STOPPED && PanelState.processed == 80, "unknown outcome preserves progress");
+        expect(PanelState.task == PanelState.Task.RUNNING && PanelState.processed == 80, "one unsolicited empty response preserves running progress");
         ChunkyTasks.accept("[Chunky] Task finished for minecraft:overworld. Processed: 399 chunks (99.75%), Total time: 0:00:50", worlds);
         expect(PanelState.task == PanelState.Task.DONE && PanelState.percent == 100 && PanelState.processed == 399 && PanelState.elapsedMs == 50000, "explicit completion");
         ChunkyTasks.select(nether);
         ChunkyTasks.accept("[Chunky] 任务取消于 minecraft:the_nether。", worlds);
         expect(PanelState.task == PanelState.Task.NONE, "explicit cancellation");
+        expect(ChunkyTasks.speedHistory(nether) == null && ChunkyTasks.speedHistory(overworld).latest().rate() == 16,
+                "cancellation clears only the cancelled dimension history");
+        var speeds = new SpeedHistory();
+        speeds.add(1000, 18);
+        speeds.add(1100, 19);
+        speeds.add(1200, Double.NaN);
+        expect(speeds.samples().size() == 1 && speeds.latest().rate() == 19, "only the last valid speed per second is kept");
+        speeds.breakLine();
+        speeds.add(1300, 22);
+        expect(speeds.samples().size() == 2 && speeds.latest().segment() != speeds.samples().get(0).segment(), "resume breaks the chart line");
+        speeds.add(62_000, 0);
+        expect(speeds.samples().size() == 1 && speeds.latest().rate() == 0, "old points expire; real zero remains valid");
+        checkSpeedScale();
         expect(!ChunkyTasks.accept("[Chunky] Task running for minecraft:the_nether. Processed: 5 regions (15.00%)", worlds), "trim status ignored");
+        checkFalseEmptyReplies(overworld, nether, worlds);
         checkChunkyCompletion(overworld, nether, worlds);
+        checkSavedStartChoice(overworld, nether, worlds);
         ChunkyTasks.reset();
         ChunkyTasks.select(nether);
         String smithStart = "[Chunksmith] 在 minecraft:the_nether 中，以 0, 0 为中心，半径为 256 的 square 区域生成任务已开始。";
         expect(CommandRunner.isChunkyTrimStart(smithStart.toLowerCase(java.util.Locale.ROOT), nether), "Chinese Chunksmith trim shares the start text");
         expect(ChunkyTasks.accept(smithStart, worlds) && PanelState.task == PanelState.Task.RUNNING, "Chinese Chunksmith generation start");
         ChunkyTasks.accept("[Chunksmith] 没有在运行的任务。", worlds);
-        expect(PanelState.task == PanelState.Task.STOPPED && PanelState.percent < 0, "Chunksmith no-task does not fabricate completion");
+        expect(PanelState.task == PanelState.Task.RUNNING && PanelState.percent < 0, "Chunksmith no-task does not override explicit start");
         var completed = new ChunkyCompletion.Completion(nether, 64, 0, 0, 9);
         expect(ChunkyTasks.accept(completed.feedback("Chunksmith"), worlds) && PanelState.task == PanelState.Task.DONE
                 && PanelState.processed == 64 && PanelState.percent == 100, "Chunksmith server completion settles the correct dimension");
+    }
+
+    private static void checkSpeedScale() {
+        var speeds = new SpeedHistory();
+        speeds.add(1_000, 7_380);
+        speeds.add(6_000, 7_380);
+        speeds.add(11_000, 135);
+        speeds.add(16_000, 163.2);
+        speeds.add(21_000, 172);
+        speeds.add(26_000, 153);
+        speeds.add(31_000, 160);
+        speeds.add(36_000, 163.2);
+        var scale = speeds.scale(-24_000, 36_000);
+        expect(scale.peak() == 7_380 && scale.offScale(7_380) && scale.height(7_380) == 1,
+                "off-scale startup peaks retain their true value and plot at the chart edge");
+        expect(!scale.offScale(172) && (scale.height(163.2) - scale.height(135)) * 55 >= 5,
+                "normal speeds in the screenshot no longer render as a flat line");
+        expect(speeds.samples().get(0).rate() == 7_380 && speeds.latest().rate() == 163.2,
+                "adaptive scaling never changes actual readings");
+        expect(speeds.scale(7_000, 67_000).peak() == 172 && speeds.scale(7_000, 67_000).top() == scale.top(),
+                "peaks outside the current time window are not labeled or used");
+        expect(speeds.scale(0, 10_000).peak() == 7_380 && !speeds.scale(0, 10_000).offScale(7_380),
+                "high speeds use their own scale when there is no lower baseline");
+        speeds.clear();
+        speeds.add(40_000, 0);
+        speeds.add(41_000, 0);
+        expect(speeds.scale(0, 41_000).top() == 4 && speeds.scale(0, 41_000).height(0) == 0,
+                "genuine zero rates still plot at the bottom of a nonzero axis");
+        speeds.add(46_000, 2_000);
+        speeds.add(51_000, 2_300);
+        speeds.add(56_000, 2_600);
+        expect(!speeds.scale(0, 56_000).offScale(2_600), "sustained high speeds are not treated as isolated spikes");
+    }
+
+    private static void checkSavedStartChoice(String overworld, String nether, List<String> worlds) {
+        String prompt = "[Chunky] A task was already started for this world. To continue running it, type '/chunky continue'. To start a new task, type '/chunky confirm'.";
+        String lower = prompt.toLowerCase(java.util.Locale.ROOT);
+        String prefix = "[chunky]";
+        expect(CommandRunner.isStartChoicePrompt(lower, prefix, "chunky"), "uploaded English start prompt");
+        expect(CommandRunner.isStartChoicePrompt("[chunky] 该世界已经有一个已开始的预生成任务，如果您想继续该任务，请输入 '/chunky continue'。如果您想开启一项新生成任务，请输入 '/chunky confirm'。", prefix, "chunky"), "Chinese start prompt");
+        expect(!CommandRunner.isStartChoicePrompt(lower.replace("confirm", "confirm-all"), prefix, "chunky"), "a different command cannot unlock start confirmation");
+        expect(!CommandRunner.isCancelPrompt(lower, prefix, "chunky"), "a start prompt cannot unlock cancellation");
+        String trimPrompt = "[chunky] warning: chunks outside the range will be permanently deleted. type '/chunky confirm'.";
+        String cancelPrompt = "[chunky] cancelled tasks cannot be continued. to confirm, type '/chunky confirm'.";
+        expect(!CommandRunner.isStartChoicePrompt(trimPrompt, prefix, "chunky")
+                && !CommandRunner.isStartChoicePrompt(cancelPrompt, prefix, "chunky"), "trim and cancel cannot unlock start confirmation");
+        ChunkyTasks.reset();
+        ChunkyTasks.select(overworld);
+        PrereqStatus.backend = PrereqStatus.Backend.CHUNKY;
+        PrereqStatus.rootCommand = "chunky";
+        String oldWorld = PanelState.world;
+        PanelState.world = overworld;
+        CommandRunner.observeStartReply(prompt, lower, prefix);
+        expect(CommandRunner.startStage(overworld) == CommandRunner.StartStage.NONE, "unsolicited prompt cannot unlock confirmation");
+        CommandRunner.trackChunkyStart("chunky", overworld);
+        expect(CommandRunner.startStage(overworld) == CommandRunner.StartStage.WAITING, "wait for explicit start reply");
+        CommandRunner.observeStartReply(prompt, lower, prefix);
+        expect(CommandRunner.startStage(overworld) == CommandRunner.StartStage.CHOICE
+                && CommandRunner.startStage(nether) == CommandRunner.StartStage.NONE, "confirmation is scoped to the requested dimension");
+        String noTasks = "[Chunky] No tasks running.";
+        CommandRunner.observeStartReply(noTasks, noTasks.toLowerCase(java.util.Locale.ROOT), prefix);
+        ChunkyTasks.accept(noTasks, worlds);
+        expect(CommandRunner.startStage(overworld) == CommandRunner.StartStage.CHOICE
+                && PanelState.task == PanelState.Task.PAUSED, "polling leaves the saved task choice available");
+        CommandRunner.observeStartReply(trimPrompt, trimPrompt, prefix);
+        expect(CommandRunner.startStage(overworld) == CommandRunner.StartStage.NONE, "a different pending action invalidates confirmation");
+        CommandRunner.trackChunkyStart("chunky", overworld);
+        CommandRunner.observeStartReply(prompt, lower, prefix);
+        CommandRunner.observeManualCommand("/chunky continue minecraft:overworld");
+        expect(CommandRunner.startStage(overworld) == CommandRunner.StartStage.NONE, "manual commands invalidate start confirmation");
+        CommandRunner.trackChunkyStart("chunky", overworld);
+        String running = "[chunky] task started in minecraft:overworld for the square region";
+        CommandRunner.observeStartReply(running, running, prefix);
+        expect(CommandRunner.startStage(overworld) == CommandRunner.StartStage.NONE, "successful start ends the wait");
+        PanelState.world = oldWorld;
+        PrereqStatus.backend = PrereqStatus.Backend.UNKNOWN;
+        PrereqStatus.rootCommand = "";
+    }
+
+    private static void checkFalseEmptyReplies(String overworld, String nether, List<String> worlds) {
+        ChunkyTasks.reset();
+        ChunkyTasks.select(overworld);
+        String empty = "[Chunky] No tasks running.";
+        String running = "[Chunky] Task running for minecraft:overworld. Processed: 2731 chunks (64.64%), ETA: 0:00:10, Rate: 144.4 cps, Current: 0, 51";
+        ChunkyTasks.accept(running, worlds, 1000);
+        ChunkyTasks.pollSent(6000);
+        ChunkyTasks.accept(empty, worlds, 6100);
+        ChunkyTasks.accept(empty, worlds, 6200);
+        ChunkyTasks.tick(7800);
+        expect(PanelState.task == PanelState.Task.RUNNING && PanelState.processed == 2731
+                && PanelState.rate == 144.4 && ChunkyTasks.position(overworld) != null, "false empty reply keeps the last valid progress and controls");
+        ChunkyTasks.acceptLive(new ChunkyCompletion.Progress(overworld, 4095, 96.92, 133.7, 0, 0, 0, -36, 52), worlds, 18_000);
+        ChunkyTasks.pollSent(19_000);
+        ChunkyTasks.accept(running, worlds, 19_100);
+        ChunkyTasks.accept(empty, worlds, 19_200);
+        ChunkyTasks.tick(20_800);
+        expect(PanelState.task == PanelState.Task.RUNNING && PanelState.percent == 96.92
+                && PanelState.processed == 4095 && new ChunkyTasks.Position(-36, 52).equals(ChunkyTasks.position(overworld)),
+                "live updates survive empty and older chat replies");
+        long started = PanelState.startedAtMs;
+        String other = "[Chunky] Task running for minecraft:the_nether. Processed: 50 chunks (25.00%)";
+        for (long at : new long[]{30_000, 35_000, 40_000}) {
+            ChunkyTasks.pollSent(at);
+            ChunkyTasks.accept(other, worlds, at + 100);
+            ChunkyTasks.tick(at + 1800);
+        }
+        expect(PanelState.task == PanelState.Task.STOPPED && PanelState.processed == 4095, "repeated missing results can expire a stale status without claiming completion");
+        ChunkyTasks.select(nether);
+        expect(PanelState.task == PanelState.Task.RUNNING && PanelState.processed == 50, "missing task is isolated to its own dimension");
+        ChunkyTasks.select(overworld);
+        ChunkyTasks.accept("[Chunky] Task running for minecraft:overworld. Processed: 4169 chunks (98.67%)", worlds, 44_000);
+        expect(PanelState.task == PanelState.Task.RUNNING && PanelState.startedAtMs == started, "progress after a missed round restores running without resetting the timer");
+        ChunkyTasks.pollSent(45_000);
+        ChunkyTasks.tick(46_800);
+        expect(PanelState.task == PanelState.Task.RUNNING, "no reply is not an empty reply");
     }
 
     private static void checkChunkyCompletion(String overworld, String nether, List<String> worlds)
@@ -92,15 +247,18 @@ public final class BackendSmokeTest {
         ChunkyTasks.select(overworld);
         ChunkyTasks.accept("[Chunky] Task running for minecraft:overworld. Processed: 4123 chunks (97.59%), ETA: 0:00:02", worlds);
         ChunkyTasks.accept("[Chunky] No tasks running.", worlds);
-        expect(PanelState.task == PanelState.Task.STOPPED && PanelState.processed == 4123, "no task is not proof of completion at 98 percent");
+        expect(PanelState.task == PanelState.Task.RUNNING && PanelState.processed == 4123, "no task is not proof of completion at 98 percent");
 
         var api = new FakeChunkyApi();
-        ChunkyCompletion.subscribe(api, FakeProgress.class, result -> ChunkyTasks.accept(result.feedback("Chunky"), worlds));
-        api.emit(new FakeProgress(overworld, 4123, false, 0, 0, 2));
-        expect(PanelState.task == PanelState.Task.STOPPED, "non-final progress does not report completion");
-        api.emit(new FakeProgress(nether, 64, true, 0, 0, 9));
-        expect(PanelState.task == PanelState.Task.STOPPED, "completion for another dimension does not affect selection");
-        api.emit(new FakeProgress(overworld, 4225, true, 0, 1, 36));
+        ChunkyCompletion.subscribe(api, FakeProgress.class, result -> ChunkyTasks.accept(result.feedback("Chunky"), worlds),
+                progress -> ChunkyTasks.acceptLive(progress, worlds));
+        api.emit(new FakeProgress(overworld, 4169, false, 98.67f, 0, 0, 2, 131.6, -3, 62));
+        api.emit(new FakeProgress(overworld, 4180, false, 98.94f, 0, 0, 1, 130, 0, 0));
+        expect(PanelState.task == PanelState.Task.RUNNING && PanelState.processed == 4169 && PanelState.rate == 131.6,
+                "non-final events update real metrics with bounded frequency");
+        api.emit(new FakeProgress(nether, 64, true, 100, 0, 0, 9, 0, 0, 0));
+        expect(PanelState.task == PanelState.Task.RUNNING, "completion for another dimension does not affect selection");
+        api.emit(new FakeProgress(overworld, 4225, true, 100, 0, 1, 36, 0, 0, 0));
         ChunkyTasks.accept("[Chunky] No tasks running.", worlds);
         expect(PanelState.task == PanelState.Task.DONE && PanelState.percent == 100 && PanelState.processed == 4225
                 && PanelState.total == 4225 && PanelState.elapsedMs == 96000 && PanelState.etaMs == 0,
@@ -111,7 +269,8 @@ public final class BackendSmokeTest {
         expect(PanelState.task == PanelState.Task.DONE && PanelState.processed == 64, "completion retained for another dimension");
     }
 
-    public record FakeProgress(String world, long chunks, boolean complete, long hours, long minutes, long seconds) {}
+    public record FakeProgress(String world, long chunks, boolean complete, float progress, long hours, long minutes,
+                               long seconds, double rate, long x, long z) {}
 
     public static final class FakeChunkyApi {
         private Consumer<FakeProgress> listener;
