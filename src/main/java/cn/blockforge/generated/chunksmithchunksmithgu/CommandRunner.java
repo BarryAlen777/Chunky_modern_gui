@@ -26,6 +26,9 @@ public final class CommandRunner {
     private static volatile PendingSet pendingSet;
     /** 客户端线程上的范围执行队列，生成和清理互斥。 */
     private static PendingSeq pendingSequence;
+    public enum StartResult { STARTED, SAVED_TASK, ALREADY_RUNNING, DISK_WARNING, RADIUS_LIMIT, FAILED, TIMEOUT }
+    public record StartNotice(StartResult result, String world) {}
+    private static StartNotice startNotice;
     private static String trimWorld;
     private static long trimConfirmUntil;
 
@@ -33,6 +36,7 @@ public final class CommandRunner {
         if (pendingSet != null && pendingSet.restoreOnFail != null) PanelState.restoreRollback(pendingSet.restoreOnFail);
         pendingSet = null;
         pendingSequence = null;
+        clearStartNotice();
         trimWorld = null;
         trimConfirmUntil = 0;
     }
@@ -42,6 +46,7 @@ public final class CommandRunner {
         if (!PanelState.trimConfirmed || pendingSequence != null) return false;
         String request = CommandBuilder.buildTrimRequest();
         if (request == null || !send(request, true, true)) return false;
+        clearStartNotice();
         trimWorld = PanelState.world;
         trimConfirmUntil = 0;
         PanelState.trimConfirmed = false;
@@ -51,6 +56,7 @@ public final class CommandRunner {
     static void observeManualCommand(String message) {
         String cmd = message.strip();
         if (!cmd.startsWith("/")) return;
+        clearStartNotice();
         if (pendingSequence != null) cancelSequence("等待期间手动发送了其他指令");
         String[] parts = cmd.substring(1).split("\\s+");
         if (trimWorld != null && parts.length >= 2 && List.of("cs", "chunksmith", "chunky", "cy").contains(parts[0])) {
@@ -81,16 +87,22 @@ public final class CommandRunner {
         final String root;
         final PrereqStatus.Backend backend;
         final ClientPacketListener connection;
+        final String world;
+        final boolean replaceSaved;
         int nextLine;
+        boolean waitingForStart;
+        boolean confirmStart;
         int awaiting;
         long sentAt;
         String sentLine;
 
-        PendingSeq(List<String> lines, ClientPacketListener connection) {
+        PendingSeq(List<String> lines, ClientPacketListener connection, boolean replaceSaved) {
             this.lines = List.copyOf(lines);
+            this.replaceSaved = replaceSaved;
             this.root = PrereqStatus.rootCommand;
             this.backend = PrereqStatus.backend;
             this.connection = connection;
+            this.world = lines.getFirst().split("\\s+")[2];
         }
     }
 
@@ -125,7 +137,8 @@ public final class CommandRunner {
         String[] parts = cmd.split("\\s+");
         if (parts.length < 2 || !parts[0].equals(PrereqStatus.rootCommand) || !PrereqStatus.supports(parts[1])) return false;
         String sub = parts[1];
-        if (sub.equals("confirm") || sub.equals("trim") && !checkedTrim) return false;
+        if (sub.equals("confirm") && (pendingSequence == null || !pendingSequence.confirmStart)
+                || sub.equals("trim") && !checkedTrim) return false;
         if (sub.equals("set") && (PrereqStatus.isChunky() || pendingSet != null || parts.length != 4)) return false;
         if (List.of("pause", "continue", "cancel").contains(sub)) {
             if (pendingSequence != null || parts.length != 3 || !CommandBuilder.validWorld(parts[2])) return false;
@@ -137,23 +150,32 @@ public final class CommandRunner {
         PanelState.lastCommandSentMs = System.currentTimeMillis();
         if (sub.equals("set")) pendingSet = new PendingSet(parts[2], parts[3], false);
         if (sub.equals("cancel")) trimWorld = null;
+        if (List.of("cancel", "continue", "pause").contains(sub)) clearStartNotice();
         return true;
     }
 
-    public static boolean beginStartSequence(List<String> lines) {
+    public static boolean beginStartSequence(List<String> lines, boolean replaceSaved) {
         Minecraft mc = Minecraft.getInstance();
         ClientPacketListener connection = mc.getConnection();
         PrereqStatus.refreshTree();
         if (pendingSequence != null || mc.player == null || connection == null || CommandBuilder.previewSanityCheck(lines) != null) return false;
-        pendingSequence = new PendingSeq(lines, connection);
+        if (replaceSaved && (startNotice == null || startNotice.result != StartResult.SAVED_TASK
+                || !startNotice.world.equals(lines.getFirst().split("\\s+")[2]) || !PrereqStatus.supports("confirm"))) return false;
+        clearStartNotice();
+        trimWorld = null;
+        trimConfirmUntil = 0;
+        pendingSequence = new PendingSeq(lines, connection, replaceSaved);
         advanceSequence();
         return pendingSequence != null;
     }
 
     public static boolean isStartPending() { return pendingSequence != null; }
+    public static StartNotice startNotice() { return startNotice; }
+    public static void clearStartNotice() { startNotice = null; }
 
     public static void cancelStartPending(String reason) {
         if (isStartPending()) cancelSequence(reason);
+        clearStartNotice();
     }
 
     private static void cancelSequence(String reason) {
@@ -197,8 +219,21 @@ public final class CommandRunner {
             cancelSequence("连接或前置已经变化");
             return;
         }
-        if (sequence.awaiting != 0) {
-            if (selectionTimedOut(sequence)) cancelSequence("等待范围设置确认超时，请查看日志");
+        if (sequence.waitingForStart || sequence.awaiting != 0) {
+            if (selectionTimedOut(sequence)) {
+                if (sequence.waitingForStart) finishStart(sequence, StartResult.TIMEOUT);
+                else {
+                    cancelSequence("等待范围设置确认超时，请查看日志");
+                    startNotice = new StartNotice(StartResult.FAILED, sequence.world);
+                }
+            }
+            return;
+        }
+        if (sequence.confirmStart) {
+            sequence.sentLine = sequence.root + " confirm";
+            sequence.waitingForStart = true;
+            sequence.sentAt = System.nanoTime();
+            if (!send(sequence.sentLine)) finishStart(sequence, StartResult.FAILED);
             return;
         }
         if (sequence.nextLine >= sequence.lines.size()) {
@@ -210,12 +245,12 @@ public final class CommandRunner {
         String[] args = line.split("\\s+", 3);
         sequence.awaiting = args.length >= 2 && args[0].equals(sequence.root)
                 ? SelectionReply.expected(args[1].toLowerCase(Locale.ROOT)) : 0;
+        sequence.waitingForStart = args.length == 2 && args[1].equals("start");
         sequence.sentAt = System.nanoTime();
         sequence.sentLine = line;
         if (!send(line)) {
-            cancelSequence("连接已断开");
-        } else if (sequence.awaiting == 0 && sequence.nextLine == sequence.lines.size()) {
-            pendingSequence = null;
+            cancelSequence("指令未发送，请检查连接和权限");
+            startNotice = new StartNotice(StartResult.FAILED, sequence.world);
         }
     }
 
@@ -232,6 +267,52 @@ public final class CommandRunner {
             return;
         }
         sequence.awaiting &= ~reply;
+    }
+
+    /** 只在本次 start 已发出后，接收前置的启动专用回复；普通进度回复不会结束等待。 */
+    static boolean acceptStartReply(String body) {
+        PendingSeq seq = pendingSequence;
+        if (seq == null || !seq.waitingForStart || selectionTimedOut(seq)) return false;
+        StartResult result = classifyStartReply(body, seq.world, seq.confirmStart);
+        if (result == null) return false;
+        if (result == StartResult.SAVED_TASK && seq.replaceSaved && !seq.confirmStart) {
+            seq.waitingForStart = false;
+            seq.confirmStart = true;
+        } else {
+            finishStart(seq, result);
+        }
+        return true;
+    }
+
+    static StartResult classifyStartReply(String body, String world, boolean confirming) {
+        if (body.startsWith("Task started in " + world + " for ")
+                || body.startsWith("任务开始于模式 " + world + " 以间隔 ")
+                || body.startsWith("任務在 " + world + " 開始，")
+                || body.startsWith("在 " + world + " 中，") && body.endsWith("生成任务已开始。")) return StartResult.STARTED;
+        if (body.startsWith("A task was already started for this world.")
+                || body.startsWith("该世界已经有一个准备好的") || body.startsWith("這個世界的任務已經開始了。")) return StartResult.SAVED_TASK;
+        if (body.equals("Task already started for " + world + "!")
+                || body.equals("任务已经持续了 " + world + "!") || body.startsWith(world + " 的任務已經開始")) return StartResult.ALREADY_RUNNING;
+        if (body.startsWith("The server only has ") || body.startsWith("服务器仅剩余磁盘空间")
+                || body.startsWith("伺服器只剩下 ")) return StartResult.DISK_WARNING;
+        if (body.startsWith("Your host has limited the maximum pre-generation radius")
+                || body.startsWith("您的主机提供商已将最大预生成的半径限制")
+                || body.startsWith("您的主機已將最大預生成範圍")) return StartResult.RADIUS_LIMIT;
+        if (confirming && (body.equals("Nothing to confirm!") || body.startsWith("没有什么需要您确认")
+                || body.startsWith("沒有什麼需要您確認"))) return StartResult.FAILED;
+        return null;
+    }
+
+    public static void cancelReplacementOnClose() {
+        if (pendingSequence != null && pendingSequence.replaceSaved && !pendingSequence.sentLine.endsWith(" confirm")) {
+            cancelSequence("面板已关闭，停止重开任务");
+        }
+    }
+
+    private static void finishStart(PendingSeq seq, StartResult result) {
+        pendingSequence = null;
+        startNotice = new StartNotice(result, seq.world);
+        if (result == StartResult.TIMEOUT) PanelState.log(PanelState.Level.WARN, "未收到启动结果，请查看任务页或日志");
     }
 
     // ==================== set 备份确认 ====================
@@ -292,7 +373,11 @@ public final class CommandRunner {
                 PanelState.log(PanelState.Level.WARN, "设置未生效，不计入备份：" + ps.key + " = " + ps.value);
             }
         }
-        cancelSequence("服务端拒绝了指令，请查看日志");
+        if (pendingSequence != null) {
+            String world = pendingSequence.world;
+            cancelSequence("服务端拒绝了指令，请查看日志");
+            startNotice = new StartNotice(StartResult.FAILED, world);
+        }
     }
 
     /** 复制文本到系统剪贴板。 */

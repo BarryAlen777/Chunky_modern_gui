@@ -1,6 +1,7 @@
 package cn.blockforge.generated.chunksmithchunksmithgu.gui;
 
 import cn.blockforge.generated.chunksmithchunksmithgu.Lang;
+import cn.blockforge.generated.chunksmithchunksmithgu.PanelState;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.Font;
 import net.minecraft.client.gui.GuiGraphics;
@@ -102,6 +103,9 @@ public abstract class Widget {
         public Runnable onPress = () -> { };
         public int textColor = Theme.BTN_TEXT;
         public boolean stone;                // 石质外观（重置/取消类）
+        public boolean cyberLeading;
+        public boolean cyberPrimary;
+        public boolean hologramPrimary;
         private long pressUntil;
 
         public Button(int x, int y, int w, int h, String label) {
@@ -121,18 +125,30 @@ public abstract class Widget {
         public void render(GuiGraphics g, int mx, int my, float dt) {
             boolean hov = contains(mx, my) && active;
             boolean down = System.currentTimeMillis() < pressUntil;
-            Theme.buttonFace(g, x, y, w, h, hov, down, active, stone);
+            boolean cyber = Theme.cyber(), hologram = Theme.hologram();
+            boolean leading = cyber && cyberLeading;
+            boolean danger = (cyber || hologram) && textColor == Theme.DANGER;
+            if (cyber) CyberTheme.button(g, x, y, w, h, hov, down, active, cyberPrimary, danger);
+            else if (hologram) HologramTheme.button(g, x, y, w, h, hov, down, active, hologramPrimary, danger);
+            else Theme.buttonFace(g, x, y, w, h, hov, down, active, stone);
             Font fnt = Minecraft.getInstance().font;
             String text = displayText();
             int iconW = iconPath != null ? 11 : 0;
-            int total = iconW + (iconW > 0 ? 4 : 0) + fnt.width(text);
-            int tx = x + (w - total) / 2;
-            int ty = y + (h - 8) / 2 + (down ? 1 : 0);
-            if (iconPath != null) {
-                Icons.draw(g, iconPath, tx, y + (h - iconW) / 2 + (down ? 1 : 0), iconW,
-                        active ? (stone ? Theme.STONE_BTN_TX : Theme.BTN_TEXT) : Theme.BTN_TEXT_OFF);
+            if (cyber || hologram) {
+                int limit = w - 12 - (iconW > 0 ? iconW + 4 : 0);
+                if (fnt.width(text) > limit) text = fnt.plainSubstrByWidth(text, Math.max(0, limit - fnt.width("…"))) + "…";
             }
-            int c = !active ? Theme.BTN_TEXT_OFF : (stone ? Theme.STONE_BTN_TX : textColor);
+            int total = iconW + (iconW > 0 ? 4 : 0) + fnt.width(text);
+            int tx = leading ? x + 8 : x + (w - total) / 2;
+            int ty = y + (h - 8) / 2 + (down ? 1 : 0);
+            int ink = Theme.buttonInk(stone);
+            int off = hologram ? HologramTheme.MUTED : cyber ? CyberTheme.MUTED : Theme.atlas() ? AtlasTheme.SOFT : Theme.BTN_TEXT_OFF;
+            int c = !active ? off : danger ? Theme.themed(Theme.DANGER) : cyber && cyberPrimary ? CyberTheme.MINT
+                    : hologram && hologramPrimary ? HologramTheme.CYAN
+                    : textColor == Theme.BTN_TEXT || stone ? ink : Theme.themed(textColor);
+            if (iconPath != null) {
+                Icons.draw(g, iconPath, tx, y + (h - iconW) / 2 + (down ? 1 : 0), iconW, cyber || hologram ? c : active ? ink : off);
+            }
             g.drawString(fnt, text, tx + iconW + (iconW > 0 ? 4 : 0), ty, c, false);
         }
 
@@ -289,7 +305,7 @@ public abstract class Widget {
         @Override
         public void render(GuiGraphics g, int mx, int my, float dt) {
             Theme.slot(g, x, y, w, h);
-            if (active && focused) Theme.stroke(g, x - 2, y - 2, x + w + 2, y + h + 2, Theme.FOCUS);
+            if (active && focused) Theme.stroke(g, x - 2, y - 2, x + w + 2, y + h + 2, Theme.focusColor());
             else if (!valid()) Theme.stroke(g, x, y, x + w, y + h, Theme.DANGER);
             Font font = Minecraft.getInstance().font;
             boolean blink = (System.currentTimeMillis() / 500) % 2 == 0;
@@ -305,7 +321,7 @@ public abstract class Widget {
                 g.drawString(font, shown, x + 4 - offset, y + (h - 8) / 2, active ? Theme.TEXT_LIGHT : Theme.BTN_TEXT_OFF, false);
                 if (focused && blink) {
                     int cx = x + 4 - offset + font.width(shown.substring(0, Math.min(caret, shown.length())));
-                    g.fill(cx, y + 3, cx + 1, y + h - 3, Theme.GOLD);
+                    g.fill(cx, y + 3, cx + 1, y + h - 3, Theme.accent());
                 }
             } finally {
                 g.disableScissor();
@@ -424,7 +440,7 @@ public abstract class Widget {
                 g.drawString(font, shown, x + 6, ty, lineColor(line), false);
                 if (idx == editLine && (System.currentTimeMillis() / 500) % 2 == 0) {
                     int cx = x + 6 + font.width(editBuf.substring(0, Math.min(caret, editBuf.length())));
-                    g.fill(cx, ty, cx + 1, ty + 9, Theme.GOLD);
+                    g.fill(cx, ty, cx + 1, ty + 9, Theme.accent());
                 }
             }
             } finally {
@@ -542,6 +558,8 @@ public abstract class Widget {
          * 日志页不翻——里面是服务端的原话和指令，翻了就成了“译制版日志”。
          */
         public boolean translate = false;
+        public boolean paper;
+        private List<Line> paperRows;
         private int scroll;
         private int lastVisible;
 
@@ -553,43 +571,65 @@ public abstract class Widget {
         public void setLines(List<Line> ls) {
             boolean atTop = scroll <= 0;
             lines = ls;
-            clampScroll();
+            paperRows = null;
+            if (!paper) clampScroll();
             if (atTop) scroll = 0;
         }
 
+        private List<Line> paperRows(Font font) {
+            if (paperRows == null) {
+                paperRows = new ArrayList<>();
+                for (Line ln : lines) {
+                    String line = translate ? Lang.t(ln.text) : ln.text;
+                    int color = ln.color == Theme.BTN_TEXT_OFF ? AtlasTheme.SOFT
+                            : ln.color == Theme.TEXT_LIGHT ? AtlasTheme.INK : 0xFF8E3D2F;
+                    for (String seg : wrap(font, line, Math.max(16, w - 12))) {
+                        paperRows.add(new Line(seg, color));
+                    }
+                }
+            }
+            return paperRows;
+        }
+
         private void clampScroll() {
-            scroll = Math.max(0, Math.min(scroll, Math.max(0, lines.size() - Math.max(1, lastVisible))));
+            int count = paperRows != null ? paperRows.size() : lines.size();
+            scroll = Math.max(0, Math.min(scroll, Math.max(0, count - Math.max(1, lastVisible))));
         }
 
         @Override
         public void render(GuiGraphics g, int mx, int my, float dt) {
-            Theme.slot(g, x, y, w, h);
+            boolean onPaper = paper && Theme.atlas();
+            if (onPaper) Theme.card(g, x, y, w, h);
+            else Theme.slot(g, x, y, w, h);
             Font font = Minecraft.getInstance().font;
             int lh = 12;
             int maxRows = Math.max(1, (h - 6) / lh);
             lastVisible = maxRows;
+            List<Line> display = onPaper ? paperRows(font) : lines;
             clampScroll();
             clipOn(g, x + 2, y + 2, x + w - 2, y + h - 2);
             try {
-                // 长行先折成多行再画，画不满就停——文字既不会溢出框，也不会被切掉半截
                 int innerW = Math.max(16, w - 12);
                 int row = 0;
-                for (int i = scroll; i < lines.size() && row < maxRows; i++) {
-                    Line ln = lines.get(i);
-                    String line = translate ? Lang.t(ln.text) : ln.text;
-                    for (String seg : wrap(font, line, innerW)) {
-                        if (row >= maxRows) break;
-                        g.drawString(font, seg, x + 6, y + 4 + row * lh, ln.color, false);
-                        row++;
+                for (int i = scroll; i < display.size() && row < maxRows; i++) {
+                    Line ln = display.get(i);
+                    if (onPaper) {
+                        g.drawString(font, ln.text, x + 6, y + 4 + row++ * lh, ln.color, false);
+                    } else {
+                        String line = translate ? Lang.t(ln.text) : ln.text;
+                        for (String seg : wrap(font, line, innerW)) {
+                            if (row >= maxRows) break;
+                            g.drawString(font, seg, x + 6, y + 4 + row++ * lh, Theme.onDark(ln.color), false);
+                        }
                     }
                 }
             } finally {
                 g.disableScissor();
             }
-            if (lines.size() > maxRows) {
-                int barH = Math.max(8, h * maxRows / lines.size());
-                int barY = y + (int) ((h - barH) * (scroll / (double) Math.max(1, lines.size() - maxRows)));
-                g.fill(x + w - 3, barY, x + w - 1, barY + barH, Theme.BTN_BORDER);
+            if (display.size() > maxRows) {
+                int barH = Math.max(8, h * maxRows / display.size());
+                int barY = y + (int) ((h - barH) * (scroll / (double) (display.size() - maxRows)));
+                g.fill(x + w - 3, barY, x + w - 1, barY + barH, onPaper ? AtlasTheme.EDGE : Theme.scrollThumb());
             }
         }
 
@@ -619,7 +659,7 @@ public abstract class Widget {
         @Override
         public void render(GuiGraphics g, int mx, int my, float dt) {
             Font f = Minecraft.getInstance().font;
-            int c = colorOverride != 0 ? colorOverride : (big ? Theme.INK : Theme.LABEL);
+            int c = colorOverride != 0 ? Theme.themed(colorOverride) : (big ? Theme.paperInk() : Theme.paperLabel());
             // 关掉字体阴影：面板按非整数倍整体缩放，1px 的影子会被放大成看得见的“第二层字”，
             // 中文笔画本来就密，重影一叠特别刺眼（用户反馈图 2 的图例文字）。
             g.drawString(f, Lang.t(text), x, y, c, false);
@@ -644,17 +684,22 @@ public abstract class Widget {
         public void render(GuiGraphics g, int mx, int my, float dt) {
             Font f = Minecraft.getInstance().font;
             Theme.card(g, x, y, w, h);
-            if (icon != null) Icons.draw(g, icon, x + 8, y + 8, 16, 0xFFFFFFFF);
-            g.drawString(f, Lang.t(title), x + 30, y + 6, Theme.INK, false);
+            if (icon != null) Icons.draw(g, icon, x + 8, y + 8, 16, Theme.atlas() ? AtlasTheme.MOSS : 0xFFFFFFFF);
+            g.drawString(f, Lang.t(title), x + 30, y + 6, Theme.paperInk(), false);
             String v = Lang.t(valueText == null ? "" : valueText.get());
-            g.drawString(f, v, x + w - 10 - f.width(v), y + 6, valueColor, false);
+            g.drawString(f, v, x + w - 10 - f.width(v), y + 6, valueColor == Theme.INK ? Theme.paperInk() : valueColor, false);
             int bx = x + 30, bw = w - 40;
             int by = y + h - 14;
             double fr = frac == null ? -1 : frac.getAsDouble();
-            Theme.slot(g, bx, by, bw, 9);
+            Theme.progressTrack(g, bx, by, bw, 9);
             if (fr >= 0) {
                 int fw = (int) ((bw - 2) * Math.min(1.0, Math.max(0.0, fr)));
                 if (fw > 0) Theme.barFill(g, bx + 1, by + 1, fw, 7, Theme.GREEN);
+            } else if (Theme.atlas()) {
+                // 未收到进度时只画刻线，不把动画误认成真实进度。
+                for (int i = 5; i < bw - 4; i += 8) {
+                    g.fill(bx + i, by + 3, bx + i + 1, by + 6, AtlasTheme.MOSS_LIGHT);
+                }
             } else {
                 long t = System.currentTimeMillis() / 40;
                 for (int i = 0; i < bw - 2; i += 8) {
@@ -693,14 +738,32 @@ public abstract class Widget {
             Theme.slot(g, x, ty, w, 6);
             int fw = (int) ((w - 4) * frac());
             if (fw > 0) Theme.barFill(g, x + 2, ty + 1, fw, 4, Theme.GREEN);
-            // 木质旋钮
             int kx = x + 2 + (int) ((w - 12) * frac());
+            if (Theme.hologram()) {
+                int c = (contains(mx, my) || dragging) && active ? HologramTheme.INK : HologramTheme.CYAN;
+                g.fill(kx + 3, ty - 2, kx + 6, ty + 8, c);
+                return;
+            }
+            if (Theme.cyber()) {
+                int c = (contains(mx, my) || dragging) && active ? CyberTheme.MINT : CyberTheme.TEAL;
+                g.fill(kx + 1, ty - 1, kx + 8, ty + 7, c);
+                g.fill(kx + 2, ty - 2, kx + 7, ty + 8, c);
+                return;
+            }
+            if (Theme.atlas()) {
+                g.fill(kx + 1, y + 3, kx + 8, y + h - 3, AtlasTheme.MOSS);
+                g.fill(kx + 3, y + 1, kx + 6, y + h - 1, AtlasTheme.MOSS);
+                if ((contains(mx, my) || dragging) && active) {
+                    Theme.stroke(g, kx - 1, y, kx + 10, y + h, AtlasTheme.MOSS_LIGHT);
+                }
+                return;
+            }
             g.fill(kx, y, kx + 9, y + h, Theme.BTN_BORDER);
             g.fill(kx + 1, y + 1, kx + 8, y + h - 1, 0xFF8A5A32);
             g.fill(kx + 2, y + 2, kx + 7, y + 4, 0xFFB07A45);
             g.fill(kx + 2, y + h - 4, kx + 7, y + h - 2, 0x66000000);
             if ((contains(mx, my) || dragging) && active) {
-                Theme.stroke(g, kx - 1, y - 1, kx + 10, y + h + 1, Theme.GOLD);
+                Theme.stroke(g, kx - 1, y - 1, kx + 10, y + h + 1, Theme.accent());
             }
         }
 
@@ -728,133 +791,96 @@ public abstract class Widget {
         }
     }
 
-    /**
-     * 热力图画布：区块存在 = 绿点；图案范围 = 金色半透覆盖；刷新位图缓存。
-     *
-     * 性能策略（报告 P0-9）：
-     *  - 位图缓存 key 用“量化后的中心”而不是原始中心：玩家小幅移动只平移旧缓存，
-     *    跨过量化网格才重建，不再每帧做几万次 HashSet 查询；
-     *  - 缓存分辨率上限 128；
-     *  - 绘制时把相邻同色缓存格合并成一条横向矩形，fill 调用降一个数量级；
-     *  - 所有填充裁剪进画布矩形，平移期间不会画到框外。
-     */
+    /** 在扫描窗口内绘制存档状态；图案边线和区块颜色分别显示。 */
     public static class HeatCanvas extends Widget {
-        public int half = 128;
-        public double scx, scz;          // 图案中心（区块）
-        private int[][] cache;           // 每格颜色，null=空
-        private int cacheHalf = -1;
-        private long cacheKey = -1;
-        private double cacheQcx, cacheQcz;   // 缓存锚定的量化中心
-        private int cacheStep = 1;           // 一格 = 多少区块
-        private int cacheQuant = 4;          // 中心量化步长（区块）
+        public String dimension;
+        public int half;
+        private PanelState.HeatData cachedHeat;
+        private int gridSize;
+        private List<HeatRun> runs = List.of();
+        private int missing;
+        private record HeatRun(int x0, int x1, int z0, int z1, int color) {}
 
-        public HeatCanvas(int x, int y, int w, int h) {
-            super(x, y, w, h);
-        }
+        public HeatCanvas(int x, int y, int w, int h) { super(x, y, w, h); }
 
         @Override
         public void render(GuiGraphics g, int mx, int my, float dt) {
             Theme.slot(g, x, y, w, h);
-            cn.blockforge.generated.chunksmithchunksmithgu.PanelState.HeatData heat =
-                    cn.blockforge.generated.chunksmithchunksmithgu.PanelState.heat;
+            var heat = PanelState.heat;
             Font f = Minecraft.getInstance().font;
-            if (heat == null) {
+            if (heat == null || !heat.dim.equals(dimension) || heat.halfWindow != half) {
                 String s = Lang.t("尚无数据：点右侧 拉取热力图");
-                g.drawString(f, s, x + w / 2 - f.width(s) / 2, y + h / 2 - 4, Theme.BTN_TEXT_OFF, false);
+                g.drawString(f, s, x + (w - f.width(s)) / 2, y + h / 2 - 4, Theme.BTN_TEXT_OFF, false);
                 return;
             }
-            int size = Math.min(w - 4, h - 4);
-            int cx0 = x + (w - size) / 2, cy0 = y + (h - size) / 2;
-            int n = rebuild(heat);
-            if (n <= 0) return;
-            float cell = size / (float) n;
-            // 当前中心相对缓存锚点的偏移（换成缓存格单位）；缓存四周留了一个量化步的余量
-            double oxCh = (scx - cacheQcx + cacheQuant / 2.0) / Math.max(1, cacheStep);
-            double ozCh = (scz - cacheQcz + cacheQuant / 2.0) / Math.max(1, cacheStep);
-            for (int r = 0; r < n; r++) {
-                int[] row = cache[r];
-                if (row == null) continue;
-                int py0 = cy0 + (int) Math.floor((r - ozCh) * cell);
-                int py1 = Math.max(py0 + 1, cy0 + (int) Math.ceil((r + 1 - ozCh) * cell));
-                if (py1 <= cy0 || py0 >= cy0 + size) continue;
-                py0 = Math.max(py0, cy0); py1 = Math.min(py1, cy0 + size);
-                int c = 0;
-                while (c < n) {
-                    int col = row[c];
-                    if (col == 0) { c++; continue; }
-                    int runEnd = c + 1;
-                    while (runEnd < n && row[runEnd] == col) runEnd++;
-                    int px0 = cx0 + (int) Math.floor((c - oxCh) * cell);
-                    int px1 = Math.max(px0 + 1, cx0 + (int) Math.ceil((runEnd - oxCh) * cell));
-                    px0 = Math.max(px0, cx0); px1 = Math.min(px1, cx0 + size);
-                    if (px0 < px1) g.fill(px0, py0, px1, py1, col);
-                    c = runEnd;
-                }
+            int size = Math.min(w - 4, h - 28);
+            int left = x + (w - size) / 2, top = y + 4;
+            if (heat != cachedHeat) rebuild(heat, size);
+            int n = gridSize;
+            for (HeatRun r : runs) {
+                g.fill(left + r.x0 * size / n, top + r.z0 * size / n,
+                        left + r.x1 * size / n, top + r.z1 * size / n, r.color);
             }
-            // 玩家位置十字
-            g.fill(cx0 + size / 2 - 4, cy0 + size / 2, cx0 + size / 2 + 5, cy0 + size / 2 + 1, 0xFFFFFFFF);
-            g.fill(cx0 + size / 2, cy0 + size / 2 - 4, cx0 + size / 2 + 1, cy0 + size / 2 + 5, 0xFFFFFFFF);
-            String info = heat.dim + "  ±" + half + " " + Lang.t("区块") + "  "
-                    + Theme.fmtCount(heat.chunks.size()) + " chunks";
-            g.drawString(f, info, x + 4, y + h - 12, Theme.TEXT_LIGHT, false);
+            int midX = left + size / 2, midZ = top + size / 2;
+            g.fill(midX - 4, midZ, midX + 5, midZ + 1, 0xFFFFFFFF);
+            g.fill(midX, midZ - 4, midX + 1, midZ + 5, 0xFFFFFFFF);
+            String location = "±" + heat.halfWindow + " " + Lang.t("区块") + "  |  " + heat.dim;
+            String counts = Lang.t("已存档") + " " + Theme.fmtCount(heat.chunks.size());
+            if (missing >= 0) counts += "  |  " + Lang.t("范围内未存档") + " " + Theme.fmtCount(missing);
+            g.drawString(f, f.plainSubstrByWidth(location, w - 8), x + 4, y + h - 22, Theme.TEXT_LIGHT, false);
+            g.drawString(f, f.plainSubstrByWidth(counts, w - 8), x + 4, y + h - 11, Theme.TEXT_LIGHT, false);
         }
 
-        private long visualKey(cn.blockforge.generated.chunksmithchunksmithgu.PanelState.HeatData heat,
-                               double qcx, double qcz) {
-            long key = heat.receivedMs;
-            key = 31 * key + Double.doubleToLongBits(qcx);
-            key = 31 * key + Double.doubleToLongBits(qcz);
-            key = 31 * key + cn.blockforge.generated.chunksmithchunksmithgu.PanelState.shape.hashCode();
-            key = 31 * key + cn.blockforge.generated.chunksmithchunksmithgu.PanelState.radius;
-            key = 31 * key + cn.blockforge.generated.chunksmithchunksmithgu.PanelState.radius2;
-            return key;
-        }
-
-        /** 需要就重建缓存；返回缓存边长（0 = 无缓存）。 */
-        private int rebuild(cn.blockforge.generated.chunksmithchunksmithgu.PanelState.HeatData heat) {
-            // 量化步长按窗口大小自适应：小窗口（±16）用 2 区块网格，大窗口（±256）用 8；
-            // 图案叠加最多偏移半个步长，窗口越大相对误差越小
-            int quant = Math.max(2, Math.min(8, half / 16 * 2));
-            double qcx = Math.round(scx / (double) quant) * quant;
-            double qcz = Math.round(scz / (double) quant) * quant;
-            long key = visualKey(heat, qcx, qcz);
-            if (cache != null && cacheHalf == half && cacheKey == key && cacheQuant == quant) return cache.length;
-            int margin = quant;                     // 缓存四周多出的区块余量（= 一个步长，两侧各半）
-            int span = 2 * half + 1 + margin;
-            int n = Math.min(span, 128);            // 位图分辨率上限（报告建议值）
-            int step = Math.max(1, (span + n - 1) / n);
-            n = (span + step - 1) / step;
-            cache = new int[n][n];
-            cacheHalf = half;
-            cacheKey = key;
-            cacheQcx = qcx;
-            cacheQcz = qcz;
-            cacheStep = step;
-            cacheQuant = quant;
-            int minC = (int) qcx - half - margin / 2, minR = (int) qcz - half - margin / 2;
-            String shape = cn.blockforge.generated.chunksmithchunksmithgu.PanelState.shape;
-            int r1 = cn.blockforge.generated.chunksmithchunksmithgu.PanelState.radius;
-            int r2 = cn.blockforge.generated.chunksmithchunksmithgu.PanelState.radius2;
-            for (int gz = 0; gz < span; gz += step) {
-                for (int gx = 0; gx < span; gx += step) {
-                    int wx = minC + gx, wz = minR + gz;
-                    boolean exists = false;
-                    outer:
-                    for (int dz = 0; dz < step && !exists; dz++) {
-                        for (int dx = 0; dx < step; dx++) {
-                            if (heat.chunks.contains(cn.blockforge.generated.chunksmithchunksmithgu.PanelState.pos(wx + dx, wz + dz))) {
-                                exists = true; break outer;
-                            }
+        private void rebuild(PanelState.HeatData heat, int size) {
+            cachedHeat = heat;
+            int span = 2 * heat.halfWindow + 1;
+            int n = gridSize = Math.min(span, size);
+            int[][] cache = new int[n][n];
+            int minX = heat.centerX - heat.halfWindow, minZ = heat.centerZ - heat.halfWindow;
+            var range = PanelState.heatRange;
+            var selection = range == null ? null : PatternMath.selection(range.shape(), heat.centerX, heat.centerZ,
+                    range.radius(), range.radius2());
+            missing = selection == null ? -1 : 0;
+            for (int row = 0; row < n; row++) {
+                for (int col = 0; col < n; col++) {
+                    int saved = 0, absent = 0, outside = 0;
+                    boolean edge = false;
+                    for (int z = minZ + row * span / n; z < minZ + (row + 1) * span / n; z++) {
+                        for (int x = minX + col * span / n; x < minX + (col + 1) * span / n; x++) {
+                            boolean exists = heat.chunks.contains(PanelState.pos(x, z));
+                            boolean inside = selection != null && selection.contains(x, z);
+                            if (inside) {
+                                if (exists) saved++;
+                                else absent++;
+                                edge |= !selection.contains(x - 1, z) || !selection.contains(x + 1, z)
+                                        || !selection.contains(x, z - 1) || !selection.contains(x, z + 1);
+                            } else if (exists) outside++;
                         }
                     }
-                    boolean inShape = PatternMath.inShape(shape, wx, wz, qcx, qcz, r1, r2);
-                    int col = 0;
-                    if (exists) col = inShape ? 0xFF7BC950 : 0x66A9A48B;
-                    else if (inShape) col = 0x33E3A72F;
-                    if (col != 0) cache[gz / step][gx / step] = col;
+                    if (selection != null) missing += absent;
+                    cache[row][col] = edge ? 0xFFFFD774 : absent > 0 ? heatColor(absent, saved)
+                            : saved > 0 ? 0xFF7BC950 : outside > 0 ? 0xFF77786B : 0;
                 }
             }
-            return n;
+            List<HeatRun> merged = new ArrayList<>();
+            for (int z = 0; z < n; z++) {
+                for (int c = 0; c < n;) {
+                    int color = cache[z][c], end = c + 1;
+                    while (end < n && cache[z][end] == color) end++;
+                    if (color != 0) merged.add(new HeatRun(c, end, z, z + 1, color));
+                    c = end;
+                }
+            }
+            runs = merged;
+        }
+
+        private static int heatColor(int absent, int saved) {
+            // 混合格至少保留部分金色，不会被单个已存档区块涂成全绿。
+            int mix = Math.max(2, (4 * absent + (absent + saved) / 2) / (absent + saved));
+            int red = (0x7B * (4 - mix) + 0xD9 * mix) / 4;
+            int green = (0xC9 * (4 - mix) + 0x9E * mix) / 4;
+            int blue = (0x50 * (4 - mix) + 0x39 * mix) / 4;
+            return 0xFF000000 | red << 16 | green << 8 | blue;
         }
     }
 }

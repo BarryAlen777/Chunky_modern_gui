@@ -8,6 +8,7 @@ import cn.blockforge.generated.chunksmithchunksmithgu.CommandRunner;
 import cn.blockforge.generated.chunksmithchunksmithgu.DimensionTasks;
 import cn.blockforge.generated.chunksmithchunksmithgu.Lang;
 import cn.blockforge.generated.chunksmithchunksmithgu.PanelState;
+import cn.blockforge.generated.chunksmithchunksmithgu.PanelStyle;
 import cn.blockforge.generated.chunksmithchunksmithgu.PrereqStatus;
 import cn.blockforge.generated.chunksmithchunksmithgu.Settings;
 import cn.blockforge.generated.chunksmithchunksmithgu.net.NetClient;
@@ -85,9 +86,36 @@ public class PanelScreen extends Screen {
     private long lastManualSendMs = 0;
     private Widget.Label previewLb;
     private Widget.Button restoreBtn;
+    private Widget.Label savedTaskHint;
+    private Widget.Button resumeSavedBtn, replaceSavedBtn;
+    private CommandRunner.StartNotice shownStartNotice;
 
     // 任务页
     private Widget.ScrollText taskStatus;
+    private AtlasMap atlasMap;
+    private boolean hologramDrawer;
+    private Widget.Button hologramQuickAction;
+
+    @Override
+    public void tick() {
+        super.tick();
+        if (atlasMap != null) atlasMap.tick(Minecraft.getInstance());
+    }
+
+    @Override
+    public void removed() {
+        CommandRunner.cancelReplacementOnClose();
+        CommandRunner.clearStartNotice();
+        closeAtlasMap();
+        super.removed();
+    }
+
+    private void closeAtlasMap() {
+        if (atlasMap != null) {
+            atlasMap.close();
+            atlasMap = null;
+        }
+    }
 
     // 清理页
     private Widget.ScrollText trimTa;
@@ -213,7 +241,10 @@ public class PanelScreen extends Screen {
             shownRoot = PrereqStatus.rootCommand;
             shownCommands = PrereqStatus.visibleCommands();
             PanelState.trimConfirmed = false;
-            if (backendChanged) manualPreviewLines = null;
+            if (backendChanged) {
+                manualPreviewLines = null;
+                CommandRunner.clearStartNotice();
+            }
             DimensionTasks.select(PanelState.world);
             probeBudget = 4;
             nextProbeMs = 0;
@@ -230,15 +261,21 @@ public class PanelScreen extends Screen {
             g.pose().scale((float) scale, (float) scale, 1f);
 
             Theme.drawPanel(g, 0, 0, VW, VH, now);
-            Theme.drawTitlePlate(g, VW / 2, 0, TAB_TITLE[tab.ordinal()]);
+            if (Theme.hologram()) HologramTheme.header(g, VW, TAB_TITLE[tab.ordinal()]);
+            else if (Theme.cyber()) CyberTheme.header(g, VW, tab.ordinal() + 1, TABS.length, TAB_TITLE[tab.ordinal()]);
+            else Theme.drawTitlePlate(g, VW / 2, 0, TAB_TITLE[tab.ordinal()]);
+            if (Theme.atlas()) drawAtlasHeader(g);
             drawStatusStrip(g);
+            if (Theme.cyber() && tab == Tab.TASK) CyberDashboard.draw(g, now);
+            boolean projection = Theme.hologram() && tab == Tab.TASK;
+            if (projection) HologramProjection.draw(g, now, hologramDrawer);
 
             for (Widget w : chrome) if (w.visible) w.render(g, (int) vx, (int) vy, dt);
             for (Widget w : widgets) if (w.visible) w.render(g, (int) vx, (int) vy, dt);
 
-            drawPanelExtras(g, now);
+            if (!projection) drawPanelExtras(g, now);
 
-            if (Settings.particles) {
+            if (Settings.particles && !Theme.cyber() && !Theme.hologram()) {
                 GuiParticles.tickRender(g, 0, 0, VW, VH, PanelState.task == PanelState.Task.RUNNING, now);
             }
             drawToast(g, now);
@@ -254,7 +291,7 @@ public class PanelScreen extends Screen {
      */
     @Override
     public void renderBackground(GuiGraphics g, int mouseX, int mouseY, float partialTick) {
-        g.fill(0, 0, this.width, this.height, 0x90000000);
+        g.fill(0, 0, this.width, this.height, Theme.hologram() ? 0x25081120 : 0x90000000);
     }
 
     /**
@@ -278,6 +315,14 @@ public class PanelScreen extends Screen {
         CommandRunner.sendQuiet(cs() + " progress");
     }
 
+    private void drawAtlasHeader(GuiGraphics g) {
+        Font f = Minecraft.getInstance().font;
+        String page = "0" + (tab.ordinal() + 1) + " / 0" + TABS.length;
+        AtlasTheme.mapIcon(g, 24, 13);
+        g.drawString(f, Lang.t("群系地图册"), 43, 17, AtlasTheme.SOFT, false);
+        g.drawString(f, page, VW - 24 - f.width(page), 17, AtlasTheme.SOFT, false);
+    }
+
     /** 标签条下方的一行前置状态：就绪绿色、缺失红色、版本不符橙色。 */
     private void drawStatusStrip(GuiGraphics g) {
         Font f = Minecraft.getInstance().font;
@@ -295,7 +340,7 @@ public class PanelScreen extends Screen {
             s = PrereqStatus.modeName() + " · " + Lang.t(ready ? "就绪" : "无管理指令权限");
             color = ready ? Theme.OK : Theme.WARN;
         }
-        g.drawString(f, fits(f, s, VW - 48), 24, 62, color, false);
+        g.drawString(f, fits(f, s, VW - 48), 24, 62, Theme.themed(color), false);
     }
 
     /** 一行放不下就截断加省略号（英文文案比中文长，长句会顶到面板外面去）。 */
@@ -321,8 +366,14 @@ public class PanelScreen extends Screen {
 
         long usedMb = (Runtime.getRuntime().totalMemory() - Runtime.getRuntime().freeMemory()) / (1024L * 1024L);
         // FPS/内存文本放在缩放信息文本（约到 x=350）之后、按钮组（x=528）之前，大缩放下也不重叠
-        g.drawString(f, "FPS " + mc.getFps(), 392, by + 4, Theme.INK_SOFT, false);
-        g.drawString(f, Lang.t("内存") + " " + usedMb + "MB", 448, by + 4, Theme.INK_SOFT, false);
+        int footerColor = Theme.atlas() ? AtlasTheme.SOFT : Theme.themed(Theme.INK_SOFT);
+        if (Theme.cyber()) {
+            String style = Lang.t(Settings.panelStyle.label());
+            g.drawString(f, style, 516 - f.width(style), by + 4, CyberTheme.LILAC, false);
+        } else {
+            g.drawString(f, "FPS " + mc.getFps(), 392, by + 4, footerColor, false);
+            g.drawString(f, Lang.t("内存") + " " + usedMb + "MB", 448, by + 4, footerColor, false);
+        }
     }
 
     private void drawToast(GuiGraphics g, long now) {
@@ -331,7 +382,7 @@ public class PanelScreen extends Screen {
         Font f = Minecraft.getInstance().font;
         int alpha = (int) (210 * Math.min(1.0, (toastUntil - now) / 600.0));
         alpha = Math.max(50, alpha);
-        int bg = (alpha << 24) | 0x2E1C0E;
+        int bg = (alpha << 24) | (Theme.hologram() ? 0x091B29 : Theme.cyber() ? 0x191827 : 0x2E1C0E);
         String msg = Lang.t(toastMsg);
         // 英文比中文长一大截，一句话常常比面板还宽；超宽就折行，别画到面板外面去
         List<String> rows = Widget.wrap(f, msg, VW - 90);
@@ -342,9 +393,9 @@ public class PanelScreen extends Screen {
         int h = rows.size() * lineH + 8;
         int x = (VW - w) / 2, y = VH - 58 - (h - 18);
         g.fill(x, y, x + w, y + h, bg);
-        Theme.stroke(g, x, y, x + w, y + h, Theme.GOLD);
+        Theme.stroke(g, x, y, x + w, y + h, Theme.accent());
         for (int i = 0; i < rows.size(); i++) {
-            g.drawString(f, rows.get(i), x + 9, y + 5 + i * lineH, 0xFFF7ECD2, false);
+            g.drawString(f, rows.get(i), x + 9, y + 5 + i * lineH, Theme.themed(Theme.TEXT_LIGHT), false);
         }
     }
 
@@ -452,7 +503,7 @@ public class PanelScreen extends Screen {
     private void buildChrome() {
         chrome.clear();
 
-        int tabW = 84, tabH = 20, gap = 4;
+        int tabW = Theme.cyber() || Theme.hologram() ? 98 : 84, tabH = 20, gap = 4;
         int total = TABS.length * tabW + (TABS.length - 1) * gap;
         int tx = (VW - total) / 2;
         for (int i = 0; i < TABS.length; i++) {
@@ -460,6 +511,10 @@ public class PanelScreen extends Screen {
             chrome.add(new TabButton(tx + i * (tabW + gap), 40, tabW, tabH, TAB_LABEL[i], t, () -> switchTab(t)));
         }
 
+        scaleInfoLb = null;
+        playPauseBtn = null;
+        playPauseHint = null;
+        if (Theme.hologram() && tab == Tab.TASK) return;
         int by = VH - 30;
         chrome.add(new Widget.Label(20, by + 4, "界面大小", false));
 
@@ -514,13 +569,16 @@ public class PanelScreen extends Screen {
     private Widget.Label iconHint(int btnX, String text) {
         Font f = Minecraft.getInstance().font;
         Widget.Label lb = new Widget.Label(btnX + (24 - f.width(Lang.t(text))) / 2, VH - 12, text, false);
-        lb.colorOverride = 0xFFF0D9AE;
+        lb.colorOverride = Theme.hologram() ? HologramTheme.SOFT : Theme.cyber() ? CyberTheme.SOFT
+                : Theme.atlas() ? AtlasTheme.SOFT : 0xFFF0D9AE;
         return lb;
     }
 
     private void switchTab(Tab t) {
         if (tab == t) return;
         tab = t;
+        hologramDrawer = false;
+        if (Theme.hologram()) buildChrome();
         buildTab();
         if (t == Tab.TASK && PanelState.task != PanelState.Task.RUNNING) {
             // 用户主动来看任务页，立刻核一次服务端状态
@@ -550,10 +608,11 @@ public class PanelScreen extends Screen {
         @Override
         public void render(GuiGraphics g, int mx, int my, float dt) {
             boolean sel = PanelScreen.this.tab == target;
-            Theme.buttonFace(g, x, y, w, h, contains(mx, my), sel, true, false);
+            Theme.tabFace(g, x, y, w, h, contains(mx, my), sel);
             Font f = Minecraft.getInstance().font;
-            g.drawString(f, Lang.t(text), x + (w - f.width(Lang.t(text))) / 2, y + (h - 8) / 2, sel ? Theme.INK : Theme.LABEL, false);
-            if (sel) g.fill(x + 3, y + h - 2, x + w - 3, y + h - 1, Theme.GOLD);
+            String label = Lang.t(text);
+            g.drawString(f, label, x + (w - f.width(label)) / 2, y + (h - 8) / 2,
+                    sel ? Theme.paperInk() : Theme.paperLabel(), false);
         }
 
         @Override
@@ -570,6 +629,8 @@ public class PanelScreen extends Screen {
     // ==================== 各标签页内容 ====================
 
     private void buildTab() {
+        closeAtlasMap();
+        hologramQuickAction = null;
         widgets.clear();
         focus = null;
         // 控件是新建的，强制 updateDynamic 重新灌入行列表
@@ -580,6 +641,8 @@ public class PanelScreen extends Screen {
         previewLb = null;
         restoreBtn = null;
         startButton = null;
+        savedTaskHint = null;
+        resumeSavedBtn = replaceSavedBtn = null;
         taskButtons.clear();
         taskStatus = null;
         trimTa = null;
@@ -707,12 +770,34 @@ public class PanelScreen extends Screen {
             toast("预览已恢复为跟随表单");
         };
         widgets.add(restoreBtn);
+
+        savedTaskHint = new Widget.Label(xL, 276, "有未完成的旧任务，重开不会沿用旧进度。", false);
+        savedTaskHint.visible = false;
+        widgets.add(savedTaskHint);
+        resumeSavedBtn = new Widget.Button(xL, 290, 145, 22, "继续旧任务");
+        resumeSavedBtn.onPress = this::resumeSavedTask;
+        resumeSavedBtn.visible = false;
+        widgets.add(resumeSavedBtn);
+        replaceSavedBtn = new Widget.Button(xL + 154, 290, 146, 22, "按新范围重开");
+        replaceSavedBtn.textColor = Theme.DANGER;
+        replaceSavedBtn.onPress = () -> doStart(true);
+        replaceSavedBtn.visible = false;
+        widgets.add(replaceSavedBtn);
     }
 
     private void addDimensionPicker(int x, int y, int w, Runnable onChange) {
+        addDimensionPicker(x, y, w, 16, false, onChange);
+    }
+
+    private void addDimensionPicker(int x, int y, int w, int h, boolean compact, Runnable onChange) {
         var dimensions = PrereqStatus.dimensions();
-        if (!dimensions.contains(PanelState.world)) PanelState.world = PrereqStatus.currentDimension();
-        var picker = new Widget.Cycle(x, y, w, 16, "", dimensions, dimensions, Math.max(0, dimensions.indexOf(PanelState.world)));
+        if (!dimensions.contains(PanelState.world)) {
+            PanelState.world = PrereqStatus.currentDimension();
+            DimensionTasks.select(PanelState.world);
+        }
+        var labels = compact ? dimensions.stream().map(PanelScreen::dimensionName).toList() : dimensions;
+        var picker = new Widget.Cycle(x, y, w, h, "", dimensions, labels, Math.max(0, dimensions.indexOf(PanelState.world)));
+        picker.cyberLeading = compact;
         picker.onChange = i -> {
             PanelState.world = picker.value();
             DimensionTasks.select(PanelState.world);
@@ -722,6 +807,15 @@ public class PanelScreen extends Screen {
             onChange.run();
         };
         widgets.add(picker);
+    }
+
+    private static String dimensionName(String dim) {
+        return switch (dim) {
+            case "minecraft:overworld" -> Lang.english() ? "Overworld" : "主世界";
+            case "minecraft:the_nether" -> Lang.english() ? "Nether" : "下界";
+            case "minecraft:the_end" -> Lang.english() ? "The End" : "末地";
+            default -> dim;
+        };
     }
 
     private String previewCaption() {
@@ -756,7 +850,23 @@ public class PanelScreen extends Screen {
         return CommandBuilder.buildSequence();
     }
 
-    private void doStart() {
+    private void resumeSavedTask() {
+        var notice = CommandRunner.startNotice();
+        if (notice == null || notice.result() != CommandRunner.StartResult.SAVED_TASK) return;
+        String world = notice.world();
+        if (!CommandRunner.send(CommandBuilder.taskCommand("continue", world))) {
+            toast("当前无法发送此指令");
+            return;
+        }
+        PanelState.world = world;
+        DimensionTasks.select(world);
+        switchTab(Tab.TASK);
+        toast("已发送继续");
+    }
+
+    private void doStart() { doStart(false); }
+
+    private void doStart(boolean replaceSaved) {
         PrereqStatus.refreshTree();
         if (CommandRunner.isStartPending()) {
             toast("上一条两阶段指令还在等服务端确认，稍等一下再点");
@@ -788,7 +898,7 @@ public class PanelScreen extends Screen {
             toast("刚发过一遍，稍等一下再点（避免连点重复发送）");
             return;
         }
-        if (!CommandRunner.beginStartSequence(lines)) {
+        if (!CommandRunner.beginStartSequence(lines, replaceSaved)) {
             toast("无法发送指令，请检查连接");
             return;
         }
@@ -798,6 +908,15 @@ public class PanelScreen extends Screen {
 
     // ---- 任务页 ----
     private void buildTask() {
+        if (Theme.hologram()) {
+            buildHologramTask();
+            return;
+        }
+        if (Theme.cyber()) {
+            addTaskStatus(36, 322, 399, 33, false);
+            buildTaskControls(469, 102, 156, 18, 26, 267, true);
+            return;
+        }
         int x0 = 28, cw = 372;
         int y = 76;
         // 总进度：没有任务时画成空条（不跑流水灯），只有任务在跑但数字还没来时才是“未知”
@@ -818,40 +937,90 @@ public class PanelScreen extends Screen {
                 () -> PanelState.rate < 0 ? "--" : String.format("%.1f 区块/秒", PanelState.rate)));
 
         widgets.add(new Widget.Label(x0, 240, "最近状态与异常", false));
-        taskStatus = new Widget.ScrollText(x0, 252, cw, 110);
-        // 任务页这几行是面板自己写的状态文案，跟着面板语言走（日志页不翻，那里是服务端原话）
+        boolean atlas = Theme.atlas();
+        addTaskStatus(x0, 252, atlas ? cw - 134 : cw, 110, atlas);
+        if (atlas) {
+            atlasMap = new AtlasMap(x0 + cw - 122, 252);
+            widgets.add(atlasMap);
+        }
+        buildTaskControls(416, 76, 216, 24, 30, 267, false);
+    }
+
+    private void addTaskStatus(int x, int y, int w, int h, boolean paper) {
+        taskStatus = new Widget.ScrollText(x, y, w, h);
+        taskStatus.paper = paper;
         taskStatus.translate = true;
         widgets.add(taskStatus);
+    }
 
-        int bx = 416, bw = 216;
-        int by = 76, pitch = 30;
-        Widget.Button forceStart = new Widget.Button(bx, by, bw, 24, "开始生成");
+    private void buildHologramTask() {
+        int y = 370;
+        Font font = Minecraft.getInstance().font;
+        widgets.add(new Widget.Label(24, y + 5, "任务维度", false));
+        int dimX = 24 + font.width(Lang.t("任务维度")) + 9;
+        addDimensionPicker(dimX, y, 278 - dimX, 19, true, this::probeTaskDimension);
+
+        if (hologramDrawer) {
+            addTaskStatus(43, 110, 365, 220, false);
+            buildTaskControls(430, 110, 186, 20, 25, 0, false);
+            startButton.hologramPrimary = true;
+        } else {
+            hologramQuickAction = new Widget.Button(288, y, 119, 19, "开始生成");
+            hologramQuickAction.hologramPrimary = true;
+            hologramQuickAction.onPress = () -> {
+                switch (PanelState.task) {
+                    case RUNNING -> sendTaskAction("pause", "已发送暂停");
+                    case PAUSED -> sendTaskAction("continue", "已发送继续");
+                    default -> doStart();
+                }
+            };
+            widgets.add(hologramQuickAction);
+        }
+        Widget.Button more = new Widget.Button(414, y, 112, 19, hologramDrawer ? "返回投影" : "更多操作");
+        more.onPress = () -> {
+            hologramDrawer = !hologramDrawer;
+            buildTab();
+        };
+        widgets.add(more);
+        Widget.Button close = new Widget.Button(533, y, 103, 19, "关闭投影");
+        close.onPress = this::onClose;
+        widgets.add(close);
+    }
+
+    private void probeTaskDimension() {
+        probeBudget = Math.max(probeBudget, 2);
+        nextProbeMs = 0;
+    }
+
+    private void buildTaskControls(int bx, int by, int bw, int h, int pitch, int dimY, boolean cyber) {
+        Widget.Button forceStart = new Widget.Button(bx, by, bw, h, "开始生成");
         forceStart.iconPath = Icons.PLAY;
         forceStart.onPress = this::doStart;
         widgets.add(forceStart);
         startButton = forceStart;
-        Widget.Button pause = new Widget.Button(bx, by += pitch, bw, 24, "暂停生成");
+        forceStart.cyberLeading = true;
+        Widget.Button pause = new Widget.Button(bx, by += pitch, bw, h, "暂停生成");
         pause.iconPath = Icons.PAUSE;
         pause.onPress = () -> sendTaskAction("pause", "已发送暂停");
         taskButtons.put("pause", pause);
         widgets.add(pause);
-        Widget.Button resume = new Widget.Button(bx, by += pitch, bw, 24, "继续生成");
+        Widget.Button resume = new Widget.Button(bx, by += pitch, bw, h, "继续生成");
         resume.iconPath = Icons.PLAY;
         resume.onPress = () -> sendTaskAction("continue", "已发送继续");
         taskButtons.put("continue", resume);
         widgets.add(resume);
-        Widget.Button cancel = new Widget.Button(bx, by += pitch, bw, 24, "取消生成");
+        Widget.Button cancel = new Widget.Button(bx, by += pitch, bw, h, "取消生成");
         cancel.iconPath = Icons.STOP;
         cancel.textColor = Theme.DANGER;
         cancel.onPress = () -> sendTaskAction("cancel", "请核对聊天栏的取消提示，再手动确认。");
         taskButtons.put("cancel", cancel);
         widgets.add(cancel);
-        Widget.Button prog = new Widget.Button(bx, by += pitch, bw, 24, "刷新进度");
+        Widget.Button prog = new Widget.Button(bx, by += pitch, bw, h, "刷新进度");
         prog.iconPath = Icons.REFRESH;
         prog.onPress = () -> sendTaskAction("progress", "已请求最新进度");
         taskButtons.put("progress", prog);
         widgets.add(prog);
-        Widget.Button clear = new Widget.Button(bx, by + pitch, bw, 24, "清除本地状态");
+        Widget.Button clear = new Widget.Button(bx, by + pitch, bw, h, "清除本地状态");
         clear.stone = true;
         clear.onPress = () -> {
             DimensionTasks.clearSelected();
@@ -859,10 +1028,20 @@ public class PanelScreen extends Screen {
         };
         widgets.add(clear);
 
-        widgets.add(new Widget.Label(bx, 267, "任务维度", false));
-        addDimensionPicker(bx, 280, bw, () -> { probeBudget = Math.max(probeBudget, 2); nextProbeMs = 0; });
-        widgets.add(new Widget.Label(bx, 314, "没有运行任务不代表已完成。", false));
-        widgets.add(new Widget.Label(bx, 328, "仅按最新取消提示手动确认", false));
+        if (cyber) for (Widget.Button b : List.of(pause, resume, cancel, prog, clear)) b.cyberLeading = true;
+        if (dimY > 0) {
+            widgets.add(new Widget.Label(bx, dimY, "任务维度", false));
+            addDimensionPicker(bx, dimY + 13, bw, 16, cyber, this::probeTaskDimension);
+        }
+        int hintY = dimY > 0 ? 314 : 276;
+        Font font = Minecraft.getInstance().font;
+        for (String hint : List.of("没有运行任务不代表已完成。", "仅按最新取消提示手动确认")) {
+            for (String line : Widget.wrap(font, Lang.t(hint), bw)) {
+                widgets.add(new Widget.Label(bx, hintY, line, false));
+                hintY += 12;
+            }
+            hintY += 2;
+        }
     }
 
     private void sendTaskAction(String sub, String success) {
@@ -996,9 +1175,6 @@ public class PanelScreen extends Screen {
         heatHalf = Settings.heatmapRadius;
         canvas = new Widget.HeatCanvas(28, 76, 400, 286);
         canvas.half = heatHalf;
-        int[] c = heatCenterChunks();
-        canvas.scx = c[0];
-        canvas.scz = c[1];
         widgets.add(canvas);
 
         rebuildDims();
@@ -1007,7 +1183,8 @@ public class PanelScreen extends Screen {
         widgets.add(new Widget.Label(xR, 76, "维度", false));
         Widget.Cycle dim = new Widget.Cycle(xR, 87, wR, 16, "",
                 new ArrayList<>(dims), new ArrayList<>(dimNames), Math.max(0, dims.indexOf(heatDim)));
-        dim.onChange = i -> { heatDim = dim.value(); };
+        canvas.dimension = heatDim;
+        dim.onChange = i -> { heatDim = canvas.dimension = dim.value(); };
         widgets.add(dim);
 
         widgets.add(new Widget.Label(xR, 116, "窗口半径（区块，最大 256）", false));
@@ -1034,6 +1211,7 @@ public class PanelScreen extends Screen {
         // （报告 P2-6）清空同时作废"请求中"状态，否则按钮最长 12 秒卡在"扫描中…"
         clear.onPress = () -> {
             PanelState.heat = null;
+            PanelState.heatRange = null;
             PanelState.heatRequestSentMs = 0;
             PanelState.heatNoServer = false;
             PanelState.nextHeatRequestId();   // 作废在途回包，清空后旧扫描结果不再回灌
@@ -1042,17 +1220,12 @@ public class PanelScreen extends Screen {
         };
         widgets.add(clear);
 
-        widgets.add(new Widget.Label(xR, 230, "绿色 = 已生成", false));
-        Widget.Label l2 = new Widget.Label(xR, 244, "灰色 = 存在但不在图案内", false);
-        l2.colorOverride = Theme.INK_SOFT;
-        widgets.add(l2);
-        Widget.Label l3 = new Widget.Label(xR, 258, "金色 = 图案内还没生成", false);
-        l3.colorOverride = Theme.WARN;
-        widgets.add(l3);
-        Widget.Label l4 = new Widget.Label(xR, 280, "数据来自存档 region 文件头，", false);
-        Widget.Label l5 = new Widget.Label(xR, 292, "不加载区块、不影响服务器。", false);
-        widgets.add(l4);
-        widgets.add(l5);
+        widgets.add(new Widget.Label(xR, 230, "金线 = 生成表单范围", false));
+        widgets.add(new Widget.Label(xR, 244, "金色 = 范围内尚未存档", false));
+        widgets.add(new Widget.Label(xR, 258, "绿色 = 范围内已存档", false));
+        widgets.add(new Widget.Label(xR, 272, "灰色 = 其他已存档区块", false));
+        widgets.add(new Widget.Label(xR, 294, "只读取存档，不加载区块。", false));
+        widgets.add(new Widget.Label(xR, 308, "改完范围后请重新拉取。", false));
     }
 
     private void rebuildDims() {
@@ -1069,21 +1242,48 @@ public class PanelScreen extends Screen {
         if (!dims.contains(heatDim)) heatDim = dims.get(0);
     }
 
-    private int[] heatCenterChunks() {
-        Minecraft mc = Minecraft.getInstance();
-        if (PanelState.centerMode.equals("coords")) {
-            return new int[]{PanelState.centerX >> 4, PanelState.centerZ >> 4};
-        }
-        if (mc.player != null) {
-            return new int[]{mc.player.blockPosition().getX() >> 4, mc.player.blockPosition().getZ() >> 4};
-        }
-        return new int[]{0, 0};
-    }
-
     private void pullHeatmap() {
-        int[] c = heatCenterChunks();
-        if (canvas != null) { canvas.scx = c[0]; canvas.scz = c[1]; canvas.half = heatHalf; }
-        NetClient.requestHeatmap(heatDim, c[0], c[1], heatHalf);
+        Minecraft mc = Minecraft.getInstance();
+        if (mc.player == null || mc.level == null) return;
+        boolean sameWorld = heatDim.equals(PanelState.world);
+        boolean sameAsPlayer = heatDim.equals(mc.level.dimension().location().toString());
+        int cx = sameAsPlayer ? mc.player.blockPosition().getX() >> 4 : 0;
+        int cz = sameAsPlayer ? mc.player.blockPosition().getZ() >> 4 : 0;
+        if (sameWorld) {
+            switch (PanelState.centerMode) {
+                case "coords" -> {
+                    if (Math.abs((long) PanelState.centerX) > 30_000_000 || Math.abs((long) PanelState.centerZ) > 30_000_000) {
+                        toast("生成表单的中心坐标无效");
+                        return;
+                    }
+                    cx = PanelState.centerX >> 4;
+                    cz = PanelState.centerZ >> 4;
+                }
+                case "spawn" -> {
+                    var spawn = NetClient.heatSpawn(heatDim);
+                    if (spawn == null) {
+                        toast("无法读取所选维度的出生点，请改用指定坐标");
+                        return;
+                    }
+                    cx = spawn.getX() >> 4;
+                    cz = spawn.getZ() >> 4;
+                }
+                default -> {
+                    if (!sameAsPlayer) {
+                        toast("当前位置只能用于玩家所在维度");
+                        return;
+                    }
+                    // Chunky 先将玩家的实际坐标截断为整数，再换算成区块。
+                    if (PrereqStatus.isChunky()) {
+                        cx = (int) mc.player.getX() >> 4;
+                        cz = (int) mc.player.getZ() >> 4;
+                    }
+                }
+            }
+        }
+        var range = sameWorld ? new PanelState.HeatRange(PanelState.shape, PanelState.radius,
+                CommandBuilder.shapeHasRadius2(PanelState.shape) ? PanelState.radius2 : 0) : null;
+        NetClient.requestHeatmap(heatDim, cx, cz, heatHalf, range);
         toast("正在扫描 " + heatDim + "（±" + heatHalf + " 区块）");
     }
 
@@ -1164,52 +1364,65 @@ public class PanelScreen extends Screen {
         };
         widgets.add(langCy);
 
-        Widget.Toggle particles = new Widget.Toggle(x0, 114, w0, 16, "运行粒子", Settings.particles);
+        List<PanelStyle> styles = List.of(PanelStyle.values());
+        Widget.Cycle theme = new Widget.Cycle(x0, 114, w0, 16, "面板主题  ",
+                styles.stream().map(PanelStyle::id).toList(), styles.stream().map(PanelStyle::label).toList(),
+                styles.indexOf(Settings.panelStyle));
+        theme.onChange = i -> {
+            Settings.panelStyle = styles.get(i);
+            Settings.save();
+            buildChrome();
+            toast("面板主题已切换");
+        };
+        widgets.add(theme);
+
+        Widget.Toggle particles = new Widget.Toggle(x0, 134, w0, 16, "运行粒子", Settings.particles);
         particles.onChange = b -> { Settings.particles = b; Settings.save(); };
         widgets.add(particles);
-        Widget.Toggle sounds = new Widget.Toggle(x0, 134, w0, 16, "完成提示音", Settings.sounds);
+        Widget.Toggle sounds = new Widget.Toggle(x0, 154, w0, 16, "完成提示音", Settings.sounds);
         sounds.onChange = b -> { Settings.sounds = b; Settings.save(); };
         widgets.add(sounds);
-        Widget.Toggle deco = new Widget.Toggle(x0, 154, w0, 16, "藤蔓角饰", Settings.decorations);
+        Widget.Toggle deco = new Widget.Toggle(x0, 174, w0, 16, "边角装饰", Settings.decorations);
         deco.onChange = b -> { Settings.decorations = b; Settings.save(); };
         widgets.add(deco);
 
-        widgets.add(new Widget.Label(x0, 176, "进度自动刷新（秒，0 = 关）", false));
-        Widget.Slider refresh = new Widget.Slider(x0, 188, 190, 16, 0, 60, Settings.progressRefreshSec, 1);
+        widgets.add(new Widget.Label(x0, 196, "进度自动刷新（秒，0 = 关）", false));
+        Widget.Slider refresh = new Widget.Slider(x0, 208, 190, 16, 0, 60, Settings.progressRefreshSec, 1);
         refresh.onChange = v -> { Settings.progressRefreshSec = v; Settings.save(); };
         widgets.add(refresh);
-        refreshLb = new Widget.Label(x0 + 198, 192, "", false);
+        refreshLb = new Widget.Label(x0 + 198, 212, "", false);
         widgets.add(refreshLb);
 
-        widgets.add(new Widget.Label(x0, 210, "热力图默认窗口（区块）", false));
-        Widget.Slider heatR = new Widget.Slider(x0, 222, 190, 16, 16, 256, Settings.heatmapRadius, 16);
+        widgets.add(new Widget.Label(x0, 230, "热力图默认窗口（区块）", false));
+        Widget.Slider heatR = new Widget.Slider(x0, 242, 190, 16, 16, 256, Settings.heatmapRadius, 16);
         heatR.onChange = v -> { Settings.heatmapRadius = v; Settings.save(); };
         widgets.add(heatR);
-        heatRadiusLb = new Widget.Label(x0 + 198, 226, "", false);
+        heatRadiusLb = new Widget.Label(x0 + 198, 246, "", false);
         widgets.add(heatRadiusLb);
 
-        Widget.Button save = new Widget.Button(x0, 244, 132, 20, "保存设置");
+        Widget.Button save = new Widget.Button(x0, 264, 132, 20, "保存设置");
         save.onPress = () -> { Settings.save(); toast("设置已保存"); };
         widgets.add(save);
-        Widget.Button def = new Widget.Button(x0 + 148, 244, 132, 20, "恢复默认");
+        Widget.Button def = new Widget.Button(x0 + 148, 264, 132, 20, "恢复默认");
         def.stone = true;
         def.onPress = () -> {
             Settings.particles = true;
             Settings.sounds = true;
             Settings.decorations = true;
+            Settings.panelStyle = PanelStyle.NATURAL;
             Settings.progressRefreshSec = 5;
             Settings.heatmapRadius = 128;
             // 界面大小也一并恢复（之前漏了这项，恢复默认后滑条还是老值）
             Settings.uiScalePercent = 100;
             pendingPercent = 100;
-            if (scaleSlider != null) scaleSlider.value = 100;
             Settings.save();
+            buildChrome();
             buildTab();
             toast("已恢复默认设置");
         };
         widgets.add(def);
 
-        Widget.Button open = new Widget.Button(x0, 272, 280, 20, "打开面板文件夹");
+        Widget.Button open = new Widget.Button(x0, 292, 280, 20, "打开面板文件夹");
         open.iconPath = Icons.FOLDER;
         open.onPress = () -> {
             try {
@@ -1275,9 +1488,48 @@ public class PanelScreen extends Screen {
     private void updateDynamic() {
         long now = System.currentTimeMillis();
         boolean starting = CommandRunner.isStartPending();
-        if (startButton != null) startButton.active = PrereqStatus.supports("start") && !starting;
+        var notice = CommandRunner.startNotice();
+        if (notice != shownStartNotice) {
+            shownStartNotice = notice;
+            if (notice != null) {
+                if (notice.result() == CommandRunner.StartResult.SAVED_TASK && tab == Tab.TASK) switchTab(Tab.GENERATE);
+                toast(switch (notice.result()) {
+                    case STARTED -> "生成任务已启动";
+                    case SAVED_TASK -> "发现旧任务，请在生成页选择继续或重开";
+                    case ALREADY_RUNNING -> "这个维度的任务已经在运行，请到任务页查看";
+                    case DISK_WARNING -> "磁盘空间可能不足，请查看日志；未自动确认";
+                    case RADIUS_LIMIT -> "半径超过服务器上限，请缩小后再试";
+                    case FAILED -> "启动未确认，请查看日志";
+                    case TIMEOUT -> "未收到启动结果，请查看任务页或日志";
+                });
+            }
+        }
+        boolean savedTask = notice != null && notice.result() == CommandRunner.StartResult.SAVED_TASK;
+        if (savedTaskHint != null) {
+            savedTaskHint.visible = resumeSavedBtn.visible = replaceSavedBtn.visible = savedTask;
+            resumeSavedBtn.active = savedTask && !starting && PrereqStatus.supports("continue");
+            replaceSavedBtn.active = savedTask && !starting && PrereqStatus.supports("confirm");
+        }
+        if (startButton != null) {
+            startButton.active = PrereqStatus.supports("start") && !starting && !(tab == Tab.GENERATE && savedTask);
+            startButton.label = starting ? "等待启动结果…" : "开始生成";
+        }
         taskButtons.forEach((sub, button) -> button.active = PrereqStatus.supports(sub)
                 && (sub.equals("progress") || !starting && (!sub.equals("cancel") || PrereqStatus.supports("confirm"))));
+        if (Theme.cyber() && tab == Tab.TASK) {
+            var pause = taskButtons.get("pause");
+            var resume = taskButtons.get("continue");
+            if (pause != null) pause.cyberPrimary = PanelState.task == PanelState.Task.RUNNING;
+            if (resume != null) resume.cyberPrimary = PanelState.task == PanelState.Task.PAUSED;
+        }
+        if (hologramQuickAction != null) {
+            boolean running = PanelState.task == PanelState.Task.RUNNING;
+            boolean paused = PanelState.task == PanelState.Task.PAUSED;
+            hologramQuickAction.label = running ? "暂停生成" : paused ? "继续生成"
+                    : starting ? "等待启动结果…" : "开始生成";
+            hologramQuickAction.iconPath = running ? Icons.PAUSE : Icons.PLAY;
+            hologramQuickAction.active = !starting && PrereqStatus.supports(running ? "pause" : paused ? "continue" : "start");
+        }
         if (playPauseBtn != null) {
             boolean running = PanelState.task == PanelState.Task.RUNNING;
             playPauseBtn.active = !starting && PrereqStatus.supports(running ? "pause" : "continue");
@@ -1323,10 +1575,6 @@ public class PanelScreen extends Screen {
         }
 
         if (canvas != null) {
-            canvas.half = heatHalf;
-            int[] c = heatCenterChunks();
-            canvas.scx = c[0];
-            canvas.scz = c[1];
             // 请求进行中禁用“拉取热力图”，防止连点起多个并发扫描（报告 P1-32）
             if (heatPullBtn != null) {
                 boolean pending = !PanelState.heatNoServer

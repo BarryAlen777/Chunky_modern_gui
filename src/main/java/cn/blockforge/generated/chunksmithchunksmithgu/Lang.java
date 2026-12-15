@@ -119,6 +119,16 @@ public final class Lang {
             已跳过安全预检，直接发送：|Safety checks skipped, sending directly:
             无法发送指令，请检查连接|Could not send commands. Check your connection.
             正在执行命令，范围设置成功后才会继续|Running commands. Waiting for each range setting to succeed.
+            有未完成的旧任务，重开不会沿用旧进度。|Restarting will not resume the unfinished task.
+            继续旧任务|Resume old task
+            按新范围重开|Restart with new selection
+            生成任务已启动|Generation task started.
+            发现旧任务，请在生成页选择继续或重开|An unfinished task exists. Choose Resume or Restart on the Generate tab.
+            这个维度的任务已经在运行，请到任务页查看|A task is already running in this dimension. Check the Task tab.
+            磁盘空间可能不足，请查看日志；未自动确认|Disk space may be insufficient. Check the log; no confirmation was sent.
+            半径超过服务器上限，请缩小后再试|The radius exceeds the server limit. Reduce it and try again.
+            启动未确认，请查看日志|Start not confirmed. Check the log.
+            未收到启动结果，请查看任务页或日志|No start response. Check the Task tab or the log.
             刚发过一遍，稍等一下再点（避免连点重复发送）|Just sent; wait a moment before clicking again (avoids duplicates)
             已发送|Sent
             条指令|commands
@@ -184,6 +194,17 @@ public final class Lang {
             绿色 = 已生成|Green = generated
             灰色 = 存在但不在图案内|Grey = exists but outside the shape
             金色 = 图案内还没生成|Gold = inside the shape, not generated yet
+            金线 = 生成表单范围|Gold outline = form selection
+            金色 = 范围内尚未存档|Gold = unsaved in selection
+            绿色 = 范围内已存档|Green = saved in selection
+            灰色 = 其他已存档区块|Gray = other saved chunks
+            只读取存档，不加载区块。|Reads the save without loading chunks.
+            改完范围后请重新拉取。|Fetch again after editing the selection.
+            已存档|Saved
+            范围内未存档|Unsaved in selection
+            生成表单的中心坐标无效|The selection center is invalid.
+            无法读取所选维度的出生点，请改用指定坐标|Spawn is unavailable for this dimension. Use explicit coordinates.
+            当前位置只能用于玩家所在维度|Your position only applies to the dimension you are in.
             数据来自存档 region 文件头，|Data comes from the save region file headers,
             不加载区块、不影响服务器。|no chunks are loaded and the server is unaffected.
             前置缺失，但热力图仍会尝试读取本地/服务端存档。|Prerequisite missing, but the heatmap still tries to read the local/server save.
@@ -305,6 +326,35 @@ public final class Lang {
             预览中有不允许的指令或无效参数：|Disallowed command or invalid arguments in preview:
             预览必须包含完整的范围设置和一条启动指令|Preview must contain the full selection and one start command
             任务维度|Task dimension
+            面板主题|Panel theme
+            面板主题已切换|Panel theme switched
+            自然像素|Natural Pixel
+            群系地图册|Biome Atlas
+            赛博夜城|Cyber Night City
+            全息投影|Holographic Projection
+            更多操作|More actions
+            返回投影|Back to projection
+            关闭投影|Close projection
+            等待启动结果…|Waiting to start…
+            金线：表单  橙点：任务|Gold: area  Orange: task
+            回到玩家|Back to player
+            定位任务|Locate task
+            跟随玩家|Follow player
+            青绿：已存档区块|Teal: saved chunks
+            显示存档图层|Show saved chunks
+            服务端未提供区块存档|No server save data
+            存档请求发送失败|Save request failed
+            需要服务端权限等级 1 以上|OP level 1 required
+            维度不存在|Dimension not found
+            请求太快，等几秒再试|Please wait to retry
+            扫描失败|Save scan failed
+            服务端扫描繁忙，稍后再试|Save scanner busy
+            正在读取存档区块|Reading saved chunks
+            松开后读取存档|Release to scan save
+            等待刷新存档区块|Waiting to rescan
+            正在读取地形|Reading terrain
+            边角装饰|Frame decorations
+            格| blocks
             已停止（未确认完成）|Stopped (not confirmed complete)
             清除本地状态|Clear local status
             没有运行任务不代表已完成。|No running task does not mean complete.

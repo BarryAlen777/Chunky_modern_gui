@@ -144,15 +144,19 @@ public final class PanelState {
     public static final class HeatData {
         public final Set<Long> chunks;   // (x<<32)|z 已存在于存档的区块
         public final String dim;
-        public final int halfWindow;
+        public final int centerX, centerZ, halfWindow;
         public final long receivedMs;
-        public HeatData(Set<Long> chunks, String dim, int half, long recv) {
+        public HeatData(Set<Long> chunks, String dim, int centerX, int centerZ, int half, long recv) {
             this.chunks = chunks;
             this.dim = dim;
+            this.centerX = centerX;
+            this.centerZ = centerZ;
             this.halfWindow = half;
             this.receivedMs = recv;
         }
     }
+    public record HeatRange(String shape, int radius, int radius2) {}
+    public static volatile HeatRange heatRange;
     public static volatile HeatData heat = null;
     public static volatile long heatRequestSentMs = 0;
     /** 每次拉取递增，防止较早的异步回包覆盖较新的热力图。 */

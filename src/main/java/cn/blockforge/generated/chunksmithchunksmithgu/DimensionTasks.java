@@ -22,13 +22,21 @@ public final class DimensionTasks {
     private static final Pattern RATE = Pattern.compile("(\\d+(?:[.,]\\d+)?)\\s*(?:cps|区块/秒)");
     private static final Pattern TIME = Pattern.compile("(\\d{1,9}):(\\d{2}):(\\d{2})");
     private static final Map<String, Snapshot> TASKS = new HashMap<>();
+    private static final Pattern CURRENT = Pattern.compile("(?:Current|当前区块进度)[:：]\\s*(-?\\d+)\\s*[,，]\\s*(-?\\d+)\\s*$");
+    private static final Map<String, Position> POSITIONS = new HashMap<>();
+    private static final Map<String, SpeedHistory> SPEEDS = new HashMap<>();
     private static String selected;
+
+    public record Position(int x, int z) {}
+
+    public static Position position(String world) { return POSITIONS.get(world); }
+    public static SpeedHistory speedHistory(String world) { return SPEEDS.get(world); }
 
     private record Snapshot(PanelState.Task state, double percent, long processed, long total, double rate,
                             long eta, long elapsed, long started, String raw) {}
 
     private DimensionTasks() {}
-    static void reset() { TASKS.clear(); selected = null; }
+    static void reset() { TASKS.clear(); POSITIONS.clear(); SPEEDS.clear(); selected = null; }
 
     public static void select(String world) {
         if (world.equals(selected)) return;
@@ -39,6 +47,8 @@ public final class DimensionTasks {
 
     public static void clearSelected() {
         TASKS.remove(selected);
+        POSITIONS.remove(selected);
+        SPEEDS.remove(selected);
         display();
     }
 
@@ -78,8 +88,18 @@ public final class DimensionTasks {
                 long ms = t.find() ? (Long.parseLong(t.group(1)) * 3600 + Long.parseLong(t.group(2)) * 60 + Long.parseLong(t.group(3))) * 1000 : -1;
                 var old = TASKS.get(world);
                 if (done && old != null && old.state == PanelState.Task.DONE && old.processed == processed) return true;
+                long now = System.currentTimeMillis();
                 long start = old != null && (old.state == PanelState.Task.RUNNING || old.state == PanelState.Task.PAUSED)
-                        ? old.started : System.currentTimeMillis();
+                        ? old.started : now;
+                var at = CURRENT.matcher(m.group(6));
+                if (!done && at.find()) {
+                    long x = Long.parseLong(at.group(1)), z = Long.parseLong(at.group(2));
+                    if (x >= -1_875_000 && x <= 1_875_000 && z >= -1_875_000 && z <= 1_875_000)
+                        POSITIONS.put(world, new Position((int) x, (int) z));
+                } else if (!done) {
+                    POSITIONS.remove(world);
+                }
+                if (!done && rate >= 0) SPEEDS.computeIfAbsent(world, key -> new SpeedHistory()).add(now, rate);
                 put(world, new Snapshot(done ? PanelState.Task.DONE : PanelState.Task.RUNNING, done ? 100 : pct,
                         processed, total, rate >= 0 ? rate : done && old != null ? old.rate : -1,
                         done ? 0 : ms, done ? ms : -1, start, raw));
@@ -115,8 +135,12 @@ public final class DimensionTasks {
             return true;
         }
         if (body.equals("No tasks running.") || body.equals("没有在运行的任务。")) {
-            TASKS.replaceAll((world, s) -> s.state == PanelState.Task.RUNNING
-                    ? withState(s, PanelState.Task.STOPPED, raw) : s);
+            TASKS.replaceAll((world, s) -> {
+                if (s.state != PanelState.Task.RUNNING) return s;
+                POSITIONS.remove(world);
+                if (SPEEDS.containsKey(world)) SPEEDS.get(world).breakLine();
+                return withState(s, PanelState.Task.STOPPED, raw);
+            });
             display();
             return true;
         }
@@ -136,6 +160,14 @@ public final class DimensionTasks {
 
     private static void put(String world, Snapshot snapshot) {
         TASKS.put(world, snapshot);
+        if (snapshot.state != PanelState.Task.RUNNING) {
+            POSITIONS.remove(world);
+            if (snapshot.state == PanelState.Task.NONE) SPEEDS.remove(world);
+            else if (SPEEDS.containsKey(world)) SPEEDS.get(world).breakLine();
+        } else if (snapshot.processed < 0 && snapshot.rate < 0) {
+            POSITIONS.remove(world);
+            SPEEDS.remove(world);
+        }
         if (world.equals(selected)) display();
     }
 }

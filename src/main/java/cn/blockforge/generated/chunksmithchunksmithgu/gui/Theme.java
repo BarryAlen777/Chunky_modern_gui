@@ -1,14 +1,15 @@
 package cn.blockforge.generated.chunksmithchunksmithgu.gui;
 
 import cn.blockforge.generated.chunksmithchunksmithgu.ChunkSmithGuiMod;
+import cn.blockforge.generated.chunksmithchunksmithgu.PanelStyle;
+import cn.blockforge.generated.chunksmithchunksmithgu.Settings;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.Font;
 import net.minecraft.client.gui.GuiGraphics;
 import net.minecraft.resources.ResourceLocation;
 
 /**
- * “自然像素”风格主题：原木边框 + 羊皮纸内容区 + 石砖按钮列 + 绿色像素进度条。
- * 贴图在 assets/&lt;modid&gt;/textures/gui/ 下，装饰与底色全部按参考图配色。
+ * 通用面板画法与默认的“自然像素”主题；地图册的特殊画法交给 AtlasTheme。
  */
 public final class Theme {
 
@@ -60,6 +61,62 @@ public final class Theme {
     /** 边框厚度（虚拟像素）。 */
     public static final int FRAME = 14;
 
+    static boolean atlas() {
+        return Settings.panelStyle == PanelStyle.ATLAS;
+    }
+
+    static boolean cyber() { return Settings.panelStyle == PanelStyle.CYBER; }
+    static boolean hologram() { return Settings.panelStyle == PanelStyle.HOLOGRAM; }
+
+    static int paperInk() { return hologram() ? HologramTheme.INK : cyber() ? CyberTheme.INK : atlas() ? AtlasTheme.INK : INK; }
+    static int paperLabel() { return hologram() ? HologramTheme.SOFT : cyber() ? CyberTheme.SOFT : atlas() ? AtlasTheme.SOFT : LABEL; }
+    static int buttonInk(boolean stone) {
+        return hologram() ? HologramTheme.INK : cyber() ? CyberTheme.INK : atlas() ? AtlasTheme.INK : stone ? STONE_BTN_TX : BTN_TEXT;
+    }
+
+    static int accent() { return hologram() ? HologramTheme.CYAN : cyber() ? CyberTheme.TEAL : GOLD; }
+    static int focusColor() { return hologram() ? HologramTheme.CYAN : cyber() ? CyberTheme.TEAL : FOCUS; }
+    static int scrollThumb() { return hologram() ? HologramTheme.MUTED : cyber() ? CyberTheme.MUTED : BTN_BORDER; }
+    static int onDark(int color) { return cyber() && color == BTN_TEXT_OFF ? CyberTheme.MUTED : themed(color); }
+    static int themed(int color) {
+        if (hologram()) {
+            if (color == DANGER || color == 0xFFFF7A66) return HologramTheme.RED;
+            if (color == WARN) return HologramTheme.AMBER;
+            if (color == OK || color == GREEN_HI) return HologramTheme.GREEN;
+            if (color == INK_SOFT) return HologramTheme.SOFT;
+            if (color == BTN_TEXT_OFF) return HologramTheme.MUTED;
+            if (color == TEXT_LIGHT) return HologramTheme.INK;
+            if (color == GOLD) return HologramTheme.LILAC;
+            return color;
+        }
+        if (!cyber()) return color;
+        if (color == DANGER || color == 0xFFFF7A66) return CyberTheme.RED;
+        if (color == WARN) return CyberTheme.AMBER;
+        if (color == OK || color == GREEN_HI) return CyberTheme.GREEN;
+        if (color == INK_SOFT) return CyberTheme.SOFT;
+        if (color == TEXT_LIGHT) return CyberTheme.INK;
+        if (color == GOLD) return CyberTheme.LILAC;
+        return color;
+    }
+
+    static void tabFace(GuiGraphics g, int x, int y, int w, int h, boolean hover, boolean selected) {
+        if (hologram()) {
+            HologramTheme.button(g, x, y, w, h, hover, false, true, selected, false);
+        } else if (cyber()) {
+            CyberTheme.button(g, x, y, w, h, hover, false, true, selected, false);
+        } else if (atlas()) {
+            AtlasTheme.button(g, x, y, w, h, hover, false, true, false, selected);
+        } else {
+            buttonFace(g, x, y, w, h, hover, selected, true, false);
+            if (selected) g.fill(x + 3, y + h - 2, x + w - 3, y + h - 1, GOLD);
+        }
+    }
+
+    static void progressTrack(GuiGraphics g, int x, int y, int w, int h) {
+        if (atlas()) AtlasTheme.progressTrack(g, x, y, w, h);
+        else slot(g, x, y, w, h);
+    }
+
     /**
      * 平铺一块 16px 贴图到矩形区域——一次 blit 画完。
      *
@@ -78,6 +135,18 @@ public final class Theme {
      * 坐标为虚拟像素（缩放由外层 pose 处理）。
      */
     public static void drawPanel(GuiGraphics g, int x, int y, int w, int h, long t) {
+        if (hologram()) {
+            HologramTheme.panel(g, x, y, w, h);
+            return;
+        }
+        if (cyber()) {
+            CyberTheme.panel(g, x, y, w, h);
+            return;
+        }
+        if (atlas()) {
+            AtlasTheme.panel(g, x, y, w, h);
+            return;
+        }
         // 外投影
         g.fill(x + 2, y + h - 1, x + w + 2, y + h + 4, 0x55000000);
         g.fill(x + w - 1, y + 2, x + w + 4, y + h, 0x40000000);
@@ -99,7 +168,7 @@ public final class Theme {
         // 内容区：羊皮纸
         tile(g, PARCHMENT, x + FRAME, y + FRAME, w - 2 * FRAME, h - 2 * FRAME);
         // 角落装饰：藤蔓花草（同贴图贴四角，略微内收）
-        if (cn.blockforge.generated.chunksmithchunksmithgu.Settings.decorations) {
+        if (Settings.decorations) {
             g.blit(CORNER, x - 4, y - 6, 0F, 0F, 32, 32, 32, 32);
             g.blit(CORNER, x + w - 28, y - 6, 0F, 0F, 32, 32, 32, 32);
             g.blit(CORNER, x - 4, y + h - 26, 0F, 0F, 32, 32, 32, 32);
@@ -119,6 +188,10 @@ public final class Theme {
 
     /** 顶部居中的木牌标题：整块用纯色块画，不用贴图拉伸，任何缩放下都清晰不发糊。 */
     public static void drawTitlePlate(GuiGraphics g, int centerX, int y, String rawTitle) {
+        if (atlas()) {
+            AtlasTheme.title(g, centerX, y, rawTitle);
+            return;
+        }
         Font f = Minecraft.getInstance().font;
         String title = cn.blockforge.generated.chunksmithchunksmithgu.Lang.t(rawTitle);
         int tw = Math.max(96, f.width(title) + 36);
@@ -140,6 +213,18 @@ public final class Theme {
 
     /** 灰绿内容卡片：分区用的底。 */
     public static void card(GuiGraphics g, int x, int y, int w, int h) {
+        if (hologram()) {
+            HologramTheme.card(g, x, y, w, h);
+            return;
+        }
+        if (cyber()) {
+            CyberTheme.card(g, x, y, w, h);
+            return;
+        }
+        if (atlas()) {
+            AtlasTheme.card(g, x, y, w, h);
+            return;
+        }
         g.fill(x, y, x + w, y + h, CARD);
         stroke(g, x - 1, y - 1, x + w + 1, y + h + 1, CARD_EDGE);
         // 角上的像素刻痕（参考图卡片四角的短边线）
@@ -149,8 +234,18 @@ public final class Theme {
 
     /** 深色槽：输入框 / 进度条 / 列表的凹底。 */
     public static void slot(GuiGraphics g, int x, int y, int w, int h) {
-        g.fill(x, y, x + w, y + h, SLOT);
-        stroke(g, x - 1, y - 1, x + w + 1, y + h + 1, SLOT_EDGE);
+        if (hologram()) {
+            g.fill(x, y, x + w, y + h, 0xC00C1F2E);
+            stroke(g, x - 1, y - 1, x + w + 1, y + h + 1, HologramTheme.EDGE);
+            return;
+        }
+        if (cyber()) {
+            g.fill(x, y, x + w, y + h, CyberTheme.SLOT);
+            stroke(g, x - 1, y - 1, x + w + 1, y + h + 1, CyberTheme.EDGE);
+            return;
+        }
+        g.fill(x, y, x + w, y + h, atlas() ? 0xFF373C30 : SLOT);
+        stroke(g, x - 1, y - 1, x + w + 1, y + h + 1, atlas() ? 0xFF6B674F : SLOT_EDGE);
         g.fill(x, y, x + w, y + 1, 0x66000000);
     }
 
@@ -164,6 +259,18 @@ public final class Theme {
 
     /** 米色像素按钮面（参考图“开始生成”那种）；hover 提亮，按下内凹。 */
     public static void buttonFace(GuiGraphics g, int x, int y, int w, int h, boolean hov, boolean down, boolean active, boolean stone) {
+        if (hologram()) {
+            HologramTheme.button(g, x, y, w, h, hov, down, active, false, false);
+            return;
+        }
+        if (cyber()) {
+            CyberTheme.button(g, x, y, w, h, hov, down, active, false, false);
+            return;
+        }
+        if (atlas()) {
+            AtlasTheme.button(g, x, y, w, h, hov, down, active, stone, false);
+            return;
+        }
         // 石质按钮 hover 提亮（原来 |0x00101010 与本色几乎相同，看不出悬停效果）
         int face = !active ? BTN_DISABLED : (stone ? (hov ? STONE_HOVER : STONE_BTN) : (hov ? BTN_HOVER : BTN_FACE));
         int oy = down ? 1 : 0;
@@ -186,6 +293,19 @@ public final class Theme {
 
     /** 绿色像素进度条填充：3px 一格带缝隙，顶亮底暗。 */
     public static void barFill(GuiGraphics g, int x, int y, int w, int h, int color) {
+        if (hologram()) {
+            g.fillGradient(x, y, x + w, y + h, HologramTheme.CYAN, 0xFF589EBB);
+            return;
+        }
+        if (cyber()) {
+            g.fill(x, y, x + w, y + h, CyberTheme.TEAL);
+            return;
+        }
+        if (atlas()) {
+            g.fill(x, y, x + w, y + h, AtlasTheme.MOSS);
+            g.fill(x, y, x + w, y + 1, AtlasTheme.MOSS_LIGHT);
+            return;
+        }
         for (int i = 0; i < w; i += 4) {
             int seg = Math.min(3, w - i);
             g.fill(x + i, y, x + i + seg, y + h, color);

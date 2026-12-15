@@ -39,7 +39,8 @@ public final class LogCapture {
         String lowerBody = body.toLowerCase(Locale.ROOT);
         int selectionReply = tagged && CommandRunner.isStartPending() ? SelectionReply.received(text) : 0;
         boolean recent = System.currentTimeMillis() - PanelState.lastCommandSentMs < 3000;
-        boolean failure = selectionReply == 0 && (USAGE.matcher(body).find()
+        boolean startReply = tagged && CommandRunner.acceptStartReply(body);
+        boolean failure = !startReply && selectionReply == 0 && (USAGE.matcher(body).find()
                 || (!lowerBody.contains("no error") && !lowerBody.contains("0 error") && REJECTED.matcher(lowerBody).find()));
         if (!tagged && !(recent && failure)) return;
         if (failure) {

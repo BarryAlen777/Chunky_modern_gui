@@ -218,7 +218,23 @@ public final class Net {
         }
     }
 
-    // 客户端主动发起的那两个方法（requestHandshake / requestHeatmap）在 NetClient 里。
+    /** 地图册只读取已有的区块位图；与热力图复用同一个扫描协议。 */
+    public record AtlasCoverage(int id, String dim, int cx, int cz, int half, String reason,
+                                java.util.Map<Long, byte[]> regions) {
+        public boolean covers(String dimension, int minX, int minZ, int maxX, int maxZ) {
+            return dim.equals(dimension) && minX >= cx - half && maxX <= cx + half
+                    && minZ >= cz - half && maxZ <= cz + half;
+        }
+
+        public boolean saved(int x, int z) {
+            if (!covers(dim, x, z, x, z)) return false;
+            byte[] bitmap = regions.get(PanelState.pos(x >> 5, z >> 5));
+            int index = (x & 31) + ((z & 31) << 5);
+            return bitmap != null && (bitmap[index >> 3] & (1 << (index & 7))) != 0;
+        }
+    }
+
+    // 客户端主动发起的请求在 NetClient 里。
     // 它们要用 net.minecraft.client.Minecraft，属于客户端专属代码，绝不能留在这个
     // 服务端也会加载的公共类里——否则专用服务器验证 Net 时会去加载客户端类并以
     // “invalid dist DEDICATED_SERVER” 报错。
@@ -321,7 +337,7 @@ public final class Net {
                     }
                 }
             }
-            return new PanelState.HeatData(set, dim, half, System.currentTimeMillis());
+            return new PanelState.HeatData(set, dim, cx, cz, half, System.currentTimeMillis());
         }
     }
 
