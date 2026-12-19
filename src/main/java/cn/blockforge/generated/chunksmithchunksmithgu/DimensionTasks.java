@@ -1,9 +1,5 @@
 package cn.blockforge.generated.chunksmithchunksmithgu;
 
-import net.minecraft.client.Minecraft;
-import net.minecraft.client.resources.sounds.SimpleSoundInstance;
-import net.minecraft.sounds.SoundEvents;
-
 import java.util.Collection;
 import java.util.HashMap;
 import java.util.Map;
@@ -22,7 +18,9 @@ public final class DimensionTasks {
     private static final Pattern RATE = Pattern.compile("(\\d+(?:[.,]\\d+)?)\\s*(?:cps|区块/秒)");
     private static final Pattern TIME = Pattern.compile("(\\d{1,9}):(\\d{2}):(\\d{2})");
     private static final Map<String, Snapshot> TASKS = new HashMap<>();
-    private static final Pattern CURRENT = Pattern.compile("(?:Current|当前区块进度)[:：]\\s*(-?\\d+)\\s*[,，]\\s*(-?\\d+)\\s*$");
+    private static final Pattern CURRENT = Pattern.compile("(?:Current|当前区块进度)[:：]\\s*(-?\\d+)\\s*[,，]\\s*(-?\\d+)(?=\\s*(?:$|--))");
+    private static final long LIVE_GRACE_MS = 10_000;
+    private static final Map<String, Long> LAST_LIVE = new HashMap<>();
     private static final Map<String, Position> POSITIONS = new HashMap<>();
     private static final Map<String, SpeedHistory> SPEEDS = new HashMap<>();
     private static String selected;
@@ -36,7 +34,7 @@ public final class DimensionTasks {
                             long eta, long elapsed, long started, String raw) {}
 
     private DimensionTasks() {}
-    static void reset() { TASKS.clear(); POSITIONS.clear(); SPEEDS.clear(); selected = null; }
+    static void reset() { TASKS.clear(); POSITIONS.clear(); SPEEDS.clear(); LAST_LIVE.clear(); selected = null; }
 
     public static void select(String world) {
         if (world.equals(selected)) return;
@@ -49,6 +47,7 @@ public final class DimensionTasks {
         TASKS.remove(selected);
         POSITIONS.remove(selected);
         SPEEDS.remove(selected);
+        LAST_LIVE.remove(selected);
         display();
     }
 
@@ -72,7 +71,15 @@ public final class DimensionTasks {
         PanelState.taskRawStatus = s.raw;
     }
 
-    static boolean accept(String body, String raw, Collection<String> worlds) {
+    static boolean acceptLive(String text, Collection<String> worlds) {
+        return accept(text, text, worlds, () -> {}, true);
+    }
+
+    static boolean accept(String body, String raw, Collection<String> worlds, Runnable onCompletion) {
+        return accept(body, raw, worlds, onCompletion, false);
+    }
+
+    private static boolean accept(String body, String raw, Collection<String> worlds, Runnable onCompletion, boolean live) {
         var m = UPDATE.matcher(body);
         if (m.matches()) {
             String world = m.group(3);
@@ -87,8 +94,11 @@ public final class DimensionTasks {
                 var t = TIME.matcher(m.group(6));
                 long ms = t.find() ? (Long.parseLong(t.group(1)) * 3600 + Long.parseLong(t.group(2)) * 60 + Long.parseLong(t.group(3))) * 1000 : -1;
                 var old = TASKS.get(world);
-                if (done && old != null && old.state == PanelState.Task.DONE && old.processed == processed) return true;
+                if (done && old != null && old.state == PanelState.Task.DONE) return true;
+                if (live && done) return false;
                 long now = System.currentTimeMillis();
+                if (!done && !live && recentLive(world, now) && old != null && processed <= old.processed) return true;
+                if (live) LAST_LIVE.put(world, now);
                 long start = old != null && (old.state == PanelState.Task.RUNNING || old.state == PanelState.Task.PAUSED)
                         ? old.started : now;
                 var at = CURRENT.matcher(m.group(6));
@@ -103,12 +113,12 @@ public final class DimensionTasks {
                 put(world, new Snapshot(done ? PanelState.Task.DONE : PanelState.Task.RUNNING, done ? 100 : pct,
                         processed, total, rate >= 0 ? rate : done && old != null ? old.rate : -1,
                         done ? 0 : ms, done ? ms : -1, start, raw));
-                if (done && Settings.sounds && Minecraft.getInstance().player != null) {
-                    Minecraft.getInstance().getSoundManager().play(SimpleSoundInstance.forUI(SoundEvents.PLAYER_LEVELUP, 1.4F));
-                }
+                // 只有确切的完成回报才触发，切维度、取消或查不到任务都不响。
+                if (done) onCompletion.run();
                 return true;
             } catch (NumberFormatException ignored) { return false; }
         }
+        if (live) return false;
         m = SMITH_START.matcher(body);
         if (m.matches() && worlds.contains(m.group(1))) {
             put(m.group(1), empty(PanelState.Task.RUNNING, raw));
@@ -136,7 +146,7 @@ public final class DimensionTasks {
         }
         if (body.equals("No tasks running.") || body.equals("没有在运行的任务。")) {
             TASKS.replaceAll((world, s) -> {
-                if (s.state != PanelState.Task.RUNNING) return s;
+                if (s.state != PanelState.Task.RUNNING || recentLive(world, System.currentTimeMillis())) return s;
                 POSITIONS.remove(world);
                 if (SPEEDS.containsKey(world)) SPEEDS.get(world).breakLine();
                 return withState(s, PanelState.Task.STOPPED, raw);
@@ -158,8 +168,14 @@ public final class DimensionTasks {
                 state == PanelState.Task.RUNNING ? -1 : elapsed, System.currentTimeMillis() - elapsed, raw);
     }
 
+    private static boolean recentLive(String world, long now) {
+        Long last = LAST_LIVE.get(world);
+        return last != null && now - last < LIVE_GRACE_MS;
+    }
+
     private static void put(String world, Snapshot snapshot) {
         TASKS.put(world, snapshot);
+        if (snapshot.state != PanelState.Task.RUNNING || snapshot.processed < 0) LAST_LIVE.remove(world);
         if (snapshot.state != PanelState.Task.RUNNING) {
             POSITIONS.remove(world);
             if (snapshot.state == PanelState.Task.NONE) SPEEDS.remove(world);

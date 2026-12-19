@@ -32,6 +32,12 @@ public final class CommandRunner {
     private static String trimWorld;
     private static long trimConfirmUntil;
 
+    // confirm 是三个操作共用的指令，须等本次取消的专用回复才允许使用。
+    private record PendingCancel(String world, long sentAt, boolean ready) {}
+    private static PendingCancel pendingCancel;
+    private static final long CANCEL_REPLY_NS = 10_000_000_000L;
+    private static final long CANCEL_CONFIRM_NS = 50_000_000_000L;
+
     static void resetSession() {
         if (pendingSet != null && pendingSet.restoreOnFail != null) PanelState.restoreRollback(pendingSet.restoreOnFail);
         pendingSet = null;
@@ -39,6 +45,29 @@ public final class CommandRunner {
         clearStartNotice();
         trimWorld = null;
         trimConfirmUntil = 0;
+        clearCancelRequest();
+    }
+
+    public static void clearCancelRequest() { pendingCancel = null; }
+
+    public static boolean canConfirmCancel() {
+        return pendingCancel != null && pendingCancel.ready && pendingSequence == null
+                && PrereqStatus.supports("cancel") && PrereqStatus.supports("confirm")
+                && pendingCancel.world.equals(PanelState.world)
+                && System.nanoTime() - pendingCancel.sentAt < CANCEL_CONFIRM_NS;
+    }
+
+    public static boolean confirmCancel() {
+        PrereqStatus.refreshTree();
+        return canConfirmCancel() && send(CommandBuilder.command("confirm"));
+    }
+
+    static void acceptCancelPrompt() {
+        PendingCancel request = pendingCancel;
+        if (request != null && !request.ready && request.world.equals(PanelState.world)
+                && System.nanoTime() - request.sentAt < CANCEL_REPLY_NS) {
+            pendingCancel = new PendingCancel(request.world, request.sentAt, true);
+        }
     }
 
     public static boolean requestTrim() {
@@ -56,6 +85,7 @@ public final class CommandRunner {
     static void observeManualCommand(String message) {
         String cmd = message.strip();
         if (!cmd.startsWith("/")) return;
+        clearCancelRequest();
         clearStartNotice();
         if (pendingSequence != null) cancelSequence("等待期间手动发送了其他指令");
         String[] parts = cmd.substring(1).split("\\s+");
@@ -137,7 +167,7 @@ public final class CommandRunner {
         String[] parts = cmd.split("\\s+");
         if (parts.length < 2 || !parts[0].equals(PrereqStatus.rootCommand) || !PrereqStatus.supports(parts[1])) return false;
         String sub = parts[1];
-        if (sub.equals("confirm") && (pendingSequence == null || !pendingSequence.confirmStart)
+        if (sub.equals("confirm") && !(pendingSequence != null && pendingSequence.confirmStart || canConfirmCancel())
                 || sub.equals("trim") && !checkedTrim) return false;
         if (sub.equals("set") && (PrereqStatus.isChunky() || pendingSet != null || parts.length != 4)) return false;
         if (List.of("pause", "continue", "cancel").contains(sub)) {
@@ -145,6 +175,8 @@ public final class CommandRunner {
             if (sub.equals("cancel") && !PrereqStatus.supports("confirm")) return false;
         }
         if (pendingSequence != null && !sub.equals("progress") && !cmd.equals(pendingSequence.sentLine)) return false;
+        if (sub.equals("cancel")) pendingCancel = new PendingCancel(parts[2], System.nanoTime(), false);
+        else if (!sub.equals("progress")) clearCancelRequest();
         mc.getConnection().sendCommand(cmd);
         if (logIt) PanelState.log(PanelState.Level.CMD, "/" + cmd);
         PanelState.lastCommandSentMs = System.currentTimeMillis();
@@ -162,6 +194,7 @@ public final class CommandRunner {
         if (replaceSaved && (startNotice == null || startNotice.result != StartResult.SAVED_TASK
                 || !startNotice.world.equals(lines.getFirst().split("\\s+")[2]) || !PrereqStatus.supports("confirm"))) return false;
         clearStartNotice();
+        clearCancelRequest();
         trimWorld = null;
         trimConfirmUntil = 0;
         pendingSequence = new PendingSeq(lines, connection, replaceSaved);
@@ -360,8 +393,9 @@ public final class CommandRunner {
         return t.substring(start, end);
     }
 
-    /** 服务端回了错误：作废挂着的 set 备份、清理计划与启动计划。 */
+    /** 服务端回了错误：作废挂着的备份或任务操作。 */
     public static void failPending() {
+        clearCancelRequest();
         PendingSet ps = pendingSet;
         if (ps != null && System.currentTimeMillis() - ps.sentMs <= SET_PENDING_MS) {
             pendingSet = null;

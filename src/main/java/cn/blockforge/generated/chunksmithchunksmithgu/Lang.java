@@ -226,6 +226,7 @@ public final class Lang {
             面板语言|Panel language
             面板语言已切换|Panel language switched
             完成提示音|Completion sound
+            聊天栏任务播报|Task updates in chat
             藤蔓角饰|Vine corner decoration
             进度自动刷新（秒，0 = 关）|Auto refresh progress (sec, 0 = off)
             热力图默认窗口（区块）|Default heatmap window (chunks)
@@ -358,8 +359,11 @@ public final class Lang {
             已停止（未确认完成）|Stopped (not confirmed complete)
             清除本地状态|Clear local status
             没有运行任务不代表已完成。|No running task does not mean complete.
-            仅按最新取消提示手动确认|Confirm only after the latest cancel prompt
-            请核对聊天栏的取消提示，再手动确认。|Check the cancel prompt in chat, then confirm manually.
+            确认取消|Confirm cancel
+            已请求取消，等待服务器提示|Cancel requested. Waiting for the server prompt.
+            收到取消提示后可确认。|Confirm after the cancel prompt.
+            已发送取消确认，等待服务器处理|Confirmation sent. Waiting for the server.
+            请先点取消生成，并等待服务器提示|Click Cancel generation first and wait for the server prompt.
             当前无法发送此指令|Cannot send this command right now
             请先备份存档，清理完后完全重启游戏或服务器。|Back up the world first. Restart the game or server after trimming.
             保留范围的中心坐标 X / Z|Center of the area to keep (X / Z)

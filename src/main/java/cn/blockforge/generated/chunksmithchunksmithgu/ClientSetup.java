@@ -18,7 +18,7 @@ public final class ClientSetup {
     public ClientSetup(IEventBus modBus) {
         modBus.addListener(ClientSetup::onRegisterKeyMappings);
         modBus.addListener(ClientSetup::onClientSetup);
-        Net.setClientHandlers(NetClient::handleHandshake, NetClient::handleHeatmap);
+        Net.setClientHandlers(NetClient::handleHandshake, NetClient::handleHeatmap, LogCapture::onLiveProgress);
     }
 
     private static void onRegisterKeyMappings(RegisterKeyMappingsEvent event) {

@@ -22,10 +22,10 @@ public final class GuiParticles {
     private static final java.util.Random RND = new java.util.Random();
 
     /** 每帧调用；running 决定是否沿边缘持续冒粒子。 */
-    public static void tickRender(GuiGraphics g, int px, int py, int pw, int ph, boolean running, long now) {
+    public static void tickRender(GuiGraphics g, int px, int py, int pw, int ph, boolean running, boolean cyber, long now) {
         if (running && now - lastEdgeSpawn > 90 && LIST.size() < 160) {
             lastEdgeSpawn = now;
-            spawnEdge(px, py, pw, ph);
+            spawnEdge(px, py, pw, ph, cyber);
         }
         for (int i = LIST.size() - 1; i >= 0; i--) {
             P p = LIST.get(i);
@@ -39,18 +39,19 @@ public final class GuiParticles {
         }
     }
 
-    private static void spawnEdge(int px, int py, int pw, int ph) {
+    private static void spawnEdge(int px, int py, int pw, int ph, boolean cyber) {
         java.util.Random r = RND;
         for (int i = 0; i < 2; i++) {
             P p = new P();
-            boolean left = r.nextBoolean();
-            p.x = px + (left ? -2 : pw + 1) + r.nextInt(2);
+            boolean left = cyber ? i == 0 : r.nextBoolean();
+            // 赛博夜城用内边缘，面板铺满时也看得见。
+            p.x = px + (cyber ? (left ? 5 : pw - 8) : (left ? -2 : pw + 1)) + r.nextInt(2);
             p.y = py + 20 + r.nextInt(Math.max(1, ph - 30));
             p.vx = (r.nextDouble() - 0.5) * 0.15;
             p.vy = -(0.4 + r.nextDouble() * 0.7);
-            p.color = 0x2FD9FF;
+            p.color = cyber ? (left ? CyberTheme.MINT : CyberTheme.LILAC) : 0x2FD9FF;
             p.maxLife = p.life = 40 + r.nextInt(40);
-            p.size = 1 + r.nextInt(2);
+            p.size = (cyber ? 2 : 1) + r.nextInt(2);
             LIST.add(p);
         }
     }

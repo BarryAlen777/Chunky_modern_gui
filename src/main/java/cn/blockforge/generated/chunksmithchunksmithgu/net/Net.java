@@ -17,6 +17,7 @@ import net.neoforged.fml.ModList;
 import net.neoforged.neoforge.network.PacketDistributor;
 import net.neoforged.neoforge.network.event.RegisterPayloadHandlersEvent;
 import net.neoforged.neoforge.network.handling.IPayloadContext;
+import net.neoforged.neoforge.network.registration.NetworkRegistry;
 
 import java.io.IOException;
 import java.io.RandomAccessFile;
@@ -44,6 +45,7 @@ public final class Net {
 
     private static Consumer<HandshakeS2C> clientHandshake = payload -> {};
     private static Consumer<HeatmapS2C> clientHeatmap = payload -> {};
+    private static Consumer<TaskProgressS2C> clientTaskProgress = payload -> {};
 
     private Net() {
     }
@@ -52,9 +54,26 @@ public final class Net {
         return new CustomPacketPayload.Type<>(ResourceLocation.fromNamespaceAndPath(ChunkSmithGuiMod.MOD_ID, name));
     }
 
-    public static void setClientHandlers(Consumer<HandshakeS2C> handshake, Consumer<HeatmapS2C> heatmap) {
+    public static void setClientHandlers(Consumer<HandshakeS2C> handshake, Consumer<HeatmapS2C> heatmap,
+                                         Consumer<TaskProgressS2C> taskProgress) {
         clientHandshake = handshake;
         clientHeatmap = heatmap;
+        clientTaskProgress = taskProgress;
+    }
+
+    public record TaskProgressS2C(String backend, String text) implements CustomPacketPayload {
+        static final Type<TaskProgressS2C> TYPE = Net.type("task_progress");
+        static final StreamCodec<FriendlyByteBuf, TaskProgressS2C> CODEC = StreamCodec.ofMember(
+                (p, b) -> { b.writeUtf(p.backend, 16); b.writeUtf(p.text, 1024); },
+                b -> new TaskProgressS2C(b.readUtf(16), b.readUtf(1024)));
+        @Override
+        public Type<TaskProgressS2C> type() { return TYPE; }
+    }
+
+    public static void sendTaskProgress(ServerPlayer player, String backend, String text) {
+        if (NetworkRegistry.hasChannel(player.connection, TaskProgressS2C.TYPE.id())) {
+            PacketDistributor.sendToPlayer(player, new TaskProgressS2C(backend, text));
+        }
     }
 
     public static void register(IEventBus modBus) {
@@ -68,6 +87,7 @@ public final class Net {
         registrar.playToClient(HandshakeS2C.TYPE, HandshakeS2C.CODEC, (m, ctx) -> clientHandshake.accept(m));
         registrar.playToServer(HeatmapC2S.TYPE, HeatmapC2S.CODEC, Net::handleHeatmap);
         registrar.playToClient(HeatmapS2C.TYPE, HeatmapS2C.CODEC, (m, ctx) -> clientHeatmap.accept(m));
+        registrar.playToClient(TaskProgressS2C.TYPE, TaskProgressS2C.CODEC, (m, ctx) -> clientTaskProgress.accept(m));
     }
 
     // ==================== 握手 ====================

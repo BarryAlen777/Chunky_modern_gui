@@ -106,6 +106,7 @@ public class PanelScreen extends Screen {
     public void removed() {
         CommandRunner.cancelReplacementOnClose();
         CommandRunner.clearStartNotice();
+        CommandRunner.clearCancelRequest();
         closeAtlasMap();
         super.removed();
     }
@@ -185,6 +186,8 @@ public class PanelScreen extends Screen {
         shownRoot = PrereqStatus.rootCommand;
         shownCommands = PrereqStatus.visibleCommands();
         DimensionTasks.select(PanelState.world);
+        lastTask = PanelState.task;
+        GuiParticles.clear();
         buildChrome();
         buildTab();
         // 前置会“续跑”上次没跑完的任务，刚进游戏时它已经在跑了；面板得主动问几次才知道
@@ -275,8 +278,10 @@ public class PanelScreen extends Screen {
 
             if (!projection) drawPanelExtras(g, now);
 
-            if (Settings.particles && !Theme.cyber() && !Theme.hologram()) {
-                GuiParticles.tickRender(g, 0, 0, VW, VH, PanelState.task == PanelState.Task.RUNNING, now);
+            if (Settings.particles && !Theme.hologram()) {
+                GuiParticles.tickRender(g, 0, 0, VW, VH, PanelState.task == PanelState.Task.RUNNING, Theme.cyber(), now);
+            } else {
+                GuiParticles.clear();
             }
             drawToast(g, now);
         } finally {
@@ -802,6 +807,7 @@ public class PanelScreen extends Screen {
             PanelState.world = picker.value();
             DimensionTasks.select(PanelState.world);
             PanelState.trimConfirmed = false;
+            CommandRunner.clearCancelRequest();
             CommandRunner.cancelStartPending("所选维度已变更");
             if (tab == Tab.TASK) manualPreviewLines = null;
             onChange.run();
@@ -914,7 +920,7 @@ public class PanelScreen extends Screen {
         }
         if (Theme.cyber()) {
             addTaskStatus(36, 322, 399, 33, false);
-            buildTaskControls(469, 102, 156, 18, 26, 267, true);
+            buildTaskControls(469, 102, 156, 18, 23, 267, true);
             return;
         }
         int x0 = 28, cw = 372;
@@ -943,7 +949,7 @@ public class PanelScreen extends Screen {
             atlasMap = new AtlasMap(x0 + cw - 122, 252);
             widgets.add(atlasMap);
         }
-        buildTaskControls(416, 76, 216, 24, 30, 267, false);
+        buildTaskControls(416, 76, 216, 22, 27, 267, false);
     }
 
     private void addTaskStatus(int x, int y, int w, int h, boolean paper) {
@@ -1012,9 +1018,17 @@ public class PanelScreen extends Screen {
         Widget.Button cancel = new Widget.Button(bx, by += pitch, bw, h, "取消生成");
         cancel.iconPath = Icons.STOP;
         cancel.textColor = Theme.DANGER;
-        cancel.onPress = () -> sendTaskAction("cancel", "请核对聊天栏的取消提示，再手动确认。");
+        cancel.onPress = () -> sendTaskAction("cancel", "已请求取消，等待服务器提示");
         taskButtons.put("cancel", cancel);
         widgets.add(cancel);
+        Widget.Button confirm = new Widget.Button(bx, by += pitch, bw, h, "确认取消");
+        confirm.iconPath = Icons.STOP;
+        confirm.textColor = Theme.DANGER;
+        confirm.active = CommandRunner.canConfirmCancel();
+        confirm.onPress = () -> toast(CommandRunner.confirmCancel()
+                ? "已发送取消确认，等待服务器处理" : "请先点取消生成，并等待服务器提示");
+        taskButtons.put("confirm", confirm);
+        widgets.add(confirm);
         Widget.Button prog = new Widget.Button(bx, by += pitch, bw, h, "刷新进度");
         prog.iconPath = Icons.REFRESH;
         prog.onPress = () -> sendTaskAction("progress", "已请求最新进度");
@@ -1028,14 +1042,14 @@ public class PanelScreen extends Screen {
         };
         widgets.add(clear);
 
-        if (cyber) for (Widget.Button b : List.of(pause, resume, cancel, prog, clear)) b.cyberLeading = true;
+        if (cyber) for (Widget.Button b : List.of(pause, resume, cancel, confirm, prog, clear)) b.cyberLeading = true;
         if (dimY > 0) {
             widgets.add(new Widget.Label(bx, dimY, "任务维度", false));
             addDimensionPicker(bx, dimY + 13, bw, 16, cyber, this::probeTaskDimension);
         }
-        int hintY = dimY > 0 ? 314 : 276;
+        int hintY = dimY > 0 ? 314 : 294;
         Font font = Minecraft.getInstance().font;
-        for (String hint : List.of("没有运行任务不代表已完成。", "仅按最新取消提示手动确认")) {
+        for (String hint : List.of("收到取消提示后可确认。", "没有运行任务不代表已完成。")) {
             for (String line : Widget.wrap(font, Lang.t(hint), bw)) {
                 widgets.add(new Widget.Label(bx, hintY, line, false));
                 hintY += 12;
@@ -1386,28 +1400,33 @@ public class PanelScreen extends Screen {
         deco.onChange = b -> { Settings.decorations = b; Settings.save(); };
         widgets.add(deco);
 
-        widgets.add(new Widget.Label(x0, 196, "进度自动刷新（秒，0 = 关）", false));
-        Widget.Slider refresh = new Widget.Slider(x0, 208, 190, 16, 0, 60, Settings.progressRefreshSec, 1);
+        Widget.Toggle taskChat = new Widget.Toggle(x0, 194, w0, 16, "聊天栏任务播报", Settings.taskChat);
+        taskChat.onChange = b -> { Settings.taskChat = b; Settings.save(); };
+        widgets.add(taskChat);
+
+        widgets.add(new Widget.Label(x0, 216, "进度自动刷新（秒，0 = 关）", false));
+        Widget.Slider refresh = new Widget.Slider(x0, 228, 190, 16, 0, 60, Settings.progressRefreshSec, 1);
         refresh.onChange = v -> { Settings.progressRefreshSec = v; Settings.save(); };
         widgets.add(refresh);
-        refreshLb = new Widget.Label(x0 + 198, 212, "", false);
+        refreshLb = new Widget.Label(x0 + 198, 232, "", false);
         widgets.add(refreshLb);
 
-        widgets.add(new Widget.Label(x0, 230, "热力图默认窗口（区块）", false));
-        Widget.Slider heatR = new Widget.Slider(x0, 242, 190, 16, 16, 256, Settings.heatmapRadius, 16);
+        widgets.add(new Widget.Label(x0, 250, "热力图默认窗口（区块）", false));
+        Widget.Slider heatR = new Widget.Slider(x0, 262, 190, 16, 16, 256, Settings.heatmapRadius, 16);
         heatR.onChange = v -> { Settings.heatmapRadius = v; Settings.save(); };
         widgets.add(heatR);
-        heatRadiusLb = new Widget.Label(x0 + 198, 246, "", false);
+        heatRadiusLb = new Widget.Label(x0 + 198, 266, "", false);
         widgets.add(heatRadiusLb);
 
-        Widget.Button save = new Widget.Button(x0, 264, 132, 20, "保存设置");
+        Widget.Button save = new Widget.Button(x0, 284, 132, 20, "保存设置");
         save.onPress = () -> { Settings.save(); toast("设置已保存"); };
         widgets.add(save);
-        Widget.Button def = new Widget.Button(x0 + 148, 264, 132, 20, "恢复默认");
+        Widget.Button def = new Widget.Button(x0 + 148, 284, 132, 20, "恢复默认");
         def.stone = true;
         def.onPress = () -> {
             Settings.particles = true;
             Settings.sounds = true;
+            Settings.taskChat = true;
             Settings.decorations = true;
             Settings.panelStyle = PanelStyle.NATURAL;
             Settings.progressRefreshSec = 5;
@@ -1422,7 +1441,7 @@ public class PanelScreen extends Screen {
         };
         widgets.add(def);
 
-        Widget.Button open = new Widget.Button(x0, 292, 280, 20, "打开面板文件夹");
+        Widget.Button open = new Widget.Button(x0, 312, 132, 20, "打开面板文件夹");
         open.iconPath = Icons.FOLDER;
         open.onPress = () -> {
             try {
@@ -1435,8 +1454,8 @@ public class PanelScreen extends Screen {
         widgets.add(open);
 
         // ---- 关于：作者与开源地址 ----
-        widgets.add(new Widget.Label(28, 336, "作者 BarryAlen777", false));
-        Widget.Button repo = new Widget.Button(150, 330, 158, 18, "打开开源项目");
+        widgets.add(new Widget.Label(x0, 343, "作者 BarryAlen777", false));
+        Widget.Button repo = new Widget.Button(x0 + 148, 312, 132, 20, "打开开源项目");
         repo.stone = true;
         repo.onPress = () -> {
             try {
@@ -1514,8 +1533,12 @@ public class PanelScreen extends Screen {
             startButton.active = PrereqStatus.supports("start") && !starting && !(tab == Tab.GENERATE && savedTask);
             startButton.label = starting ? "等待启动结果…" : "开始生成";
         }
-        taskButtons.forEach((sub, button) -> button.active = PrereqStatus.supports(sub)
-                && (sub.equals("progress") || !starting && (!sub.equals("cancel") || PrereqStatus.supports("confirm"))));
+        taskButtons.forEach((sub, button) -> button.active = switch (sub) {
+            case "confirm" -> CommandRunner.canConfirmCancel();
+            case "cancel" -> !starting && PrereqStatus.supports("cancel") && PrereqStatus.supports("confirm");
+            case "progress" -> PrereqStatus.supports("progress");
+            default -> !starting && PrereqStatus.supports(sub);
+        });
         if (Theme.cyber() && tab == Tab.TASK) {
             var pause = taskButtons.get("pause");
             var resume = taskButtons.get("continue");
@@ -1537,7 +1560,7 @@ public class PanelScreen extends Screen {
             if (playPauseHint != null) playPauseHint.text = running ? "暂停" : "继续";
         }
         // 任务转为“已完成”的那一帧：面板边缘来一次金色爆闪（粒子功能此前没接上，报告 P2-13）
-        if (lastTask != PanelState.Task.DONE && PanelState.task == PanelState.Task.DONE) {
+        if (Settings.particles && !Theme.hologram() && lastTask != PanelState.Task.DONE && PanelState.task == PanelState.Task.DONE) {
             GuiParticles.burst(0, 0, VW, VH);
         }
         lastTask = PanelState.task;
