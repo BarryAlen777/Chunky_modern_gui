@@ -23,6 +23,7 @@ public final class BackendSmokeTest {
         expect(PrereqStatus.detect(List.of("chunky")) == PrereqStatus.Backend.CHUNKY, "Chunky");
         expect(PrereqStatus.detect(List.of("chunksmith", "chunky")) == PrereqStatus.Backend.CONFLICT, "conflict");
         expect(PrereqStatus.detect(List.of(ChunkSmithGuiMod.MOD_ID)) == PrereqStatus.Backend.NONE, "no backend");
+        checkTaskChatFilter();
 
         String worldSetup = "chunky world minecraft:overworld";
         expect(CommandBuilder.isCompleteChunkySelection(List.of(worldSetup, "chunky shape ellipse", "chunky spawn", "chunky radius 200 100"), worldSetup), "complete selection");
@@ -113,6 +114,7 @@ public final class BackendSmokeTest {
         expect(!ChunkyTasks.accept("[Chunky] Task running for minecraft:the_nether. Processed: 5 regions (15.00%)", worlds), "trim status ignored");
         checkFalseEmptyReplies(overworld, nether, worlds);
         checkChunkyCompletion(overworld, nether, worlds);
+        checkCompletionNotice(overworld, nether, worlds);
         checkSavedStartChoice(overworld, nether, worlds);
         ChunkyTasks.reset();
         ChunkyTasks.select(nether);
@@ -124,6 +126,74 @@ public final class BackendSmokeTest {
         var completed = new ChunkyCompletion.Completion(nether, 64, 0, 0, 9);
         expect(ChunkyTasks.accept(completed.feedback("Chunksmith"), worlds) && PanelState.task == PanelState.Task.DONE
                 && PanelState.processed == 64 && PanelState.percent == 100, "Chunksmith server completion settles the correct dimension");
+    }
+
+    private static void checkTaskChatFilter() {
+        String smith = "[chunksmith]";
+        String progress = smith + " task running for minecraft:overworld. processed: 3,150 chunks (74.56%), eta: 0:00:45, rate: 23.8 cps, current: -31, -18 -- 579 already generated (skipped), 2571 newly generated";
+        expect(LogCapture.isRoutineTaskChat(progress, smith), "Chunksmith progress with skipped chunks is filtered");
+        expect(LogCapture.isRoutineTaskChat(smith + " 任务结束于 minecraft:the_nether。 处理了 64 个区块 (99.00%), 总运行时长: 0:00:09", smith), "Chinese completion is filtered");
+        expect(LogCapture.isRoutineTaskChat(smith + " 没有在运行的任务。", smith), "Chinese empty progress result is filtered");
+        expect(LogCapture.isRoutineTaskChat("[chunky] no tasks running.", "[chunky]"), "Chunky empty progress result is filtered");
+        expect(!LogCapture.isRoutineTaskChat(progress, "[chunky]"), "other backend messages are not filtered");
+        expect(!LogCapture.isRoutineTaskChat(progress.substring(smith.length()).trim(), smith), "untagged system messages are not filtered");
+        expect(!LogCapture.isRoutineTaskChat(progress + ", warning: verification failed", smith), "errors in task reports remain visible");
+        expect(!LogCapture.isRoutineTaskChat(smith + " no tasks running. type /cs confirm.", smith), "confirmation prompts remain visible");
+        expect(!LogCapture.isRoutineTaskChat(smith + " task running for minecraft:overworld. processed: 5 regions (15.0%)", smith), "trim progress is not filtered");
+
+        // 复现截图中的例行回报，并覆盖包含实际换行符的回包。
+        for (String tag : List.of(smith, "[chunky]")) {
+            for (String reply : List.of(
+                    "task running for minecraft:overworld. processed: 1414 chunks\n(0.54%), eta: 0:00:00, rate: 0.0 cps, current: 0, 0 -- 1414 already generated\n(skipped), 0 newly generated",
+                    "no tasks running.",
+                    "task cancelled for minecraft:overworld.",
+                    "task paused for minecraft:overworld.",
+                    "task continuing for minecraft:overworld.",
+                    "world changed to minecraft:overworld.",
+                    "shape changed to square.",
+                    "center changed to 24.71, -123.67.",
+                    "radius changed to 500.",
+                    "预生成形状已更改为 square。",
+                    "task started in minecraft:overworld for the square region centered at\n24.71, -123.67 with radius 500.",
+                    "在 minecraft:overworld 中，以 24.71, -123.67 为中心，半径为 500 的 square 区域生成任务已开始。",
+                    "i/o throttle active - concurrency: 199/200")) {
+                expect(LogCapture.isRoutineTaskChat(tag + " " + reply, tag), "routine task chat: " + tag + " " + reply);
+            }
+            for (String reply : List.of(
+                    "cancelled tasks cannot be continued. if you are sure you want to cancel, type '/cs confirm'.",
+                    "trimming cannot be undone. type '/chunky confirm'.",
+                    "i/o throttle active - concurrency: 199/200. warning: disk full.",
+                    "radius changed to 500. warning: out of range.",
+                    "a task was already started for this world. use '/chunky continue' or '/chunky confirm'.",
+                    "you don't have permission.")) {
+                expect(!LogCapture.isRoutineTaskChat(tag + " " + reply, tag), "important task chat: " + tag + " " + reply);
+            }
+        }
+    }
+
+    private static void checkCompletionNotice(String overworld, String nether, List<String> worlds) {
+        ChunkyTasks.reset();
+        ChunkyTasks.select(overworld);
+        var notices = new java.util.concurrent.atomic.AtomicInteger();
+        Runnable notify = notices::incrementAndGet;
+        String started = "[Chunksmith] 在 minecraft:the_nether 中，以 0, 0 为中心，半径为 32 的 square 区域生成任务已开始。";
+        String finished = new ChunkyCompletion.Completion(nether, 64, 0, 0, 9).feedback("Chunksmith");
+        ChunkyTasks.accept(started, worlds, 1000, notify);
+        ChunkyTasks.accept("[Chunksmith] 任务运行于世界 minecraft:the_nether。 处理了 64 个区块 (100.00%)", worlds, 2000, notify);
+        ChunkyTasks.accept("[Chunksmith] 没有在运行的任务。", worlds, 2500, notify);
+        ChunkyTasks.accept("[Chunksmith] 任务取消于 minecraft:the_nether。", worlds, 3000, notify);
+        expect(notices.get() == 0, "running at 100%, empty reply and cancellation do not notify completion");
+
+        ChunkyTasks.accept(started, worlds, 3500, notify);
+        ChunkyTasks.accept(finished, worlds, 4000, notify);
+        expect(notices.get() == 1 && PanelState.task == PanelState.Task.NONE, "completion notifies even when another dimension is selected");
+        ChunkyTasks.select(nether);
+        ChunkyTasks.accept("[Chunksmith] 任务结束于 minecraft:the_nether。 处理了 64 个区块 (99.00%), 总运行时长: 0:00:09", worlds, 4500, notify);
+        expect(notices.get() == 1 && PanelState.task == PanelState.Task.DONE, "dimension switching and duplicate completion do not notify again");
+
+        ChunkyTasks.accept(started, worlds, 5000, notify);
+        ChunkyTasks.accept(finished, worlds, 6000, notify);
+        expect(notices.get() == 2, "a new task of the same size notifies on completion");
     }
 
     private static void checkSpeedScale() {

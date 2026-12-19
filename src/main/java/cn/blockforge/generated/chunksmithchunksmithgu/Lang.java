@@ -255,6 +255,7 @@ public final class Lang {
             跟随游戏|Follow game
             面板语言已切换|Panel language switched
             完成提示音|Completion sound
+            聊天栏任务播报|Task updates in chat
             藤蔓角饰|Vine corner decoration
             进度自动刷新（秒，0 = 关）|Auto refresh progress (sec, 0 = off)
             热力图默认窗口（区块）|Default heatmap window (chunks)

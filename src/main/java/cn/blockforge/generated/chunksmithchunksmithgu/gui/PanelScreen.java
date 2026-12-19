@@ -195,6 +195,7 @@ public class PanelScreen extends Screen {
     @Override
     public void removed() {
         closeAtlasMap();
+        GuiParticles.clear();
         CommandRunner.discardCancel();
         CommandRunner.discardStartChoice();
         super.removed();
@@ -272,8 +273,10 @@ public class PanelScreen extends Screen {
 
             if (!projection) drawPanelExtras(g, now);
 
-            if (Settings.particles && !Theme.cyber() && !Theme.hologram()) {
-                GuiParticles.tickRender(g, 0, 0, VW, VH, PanelState.task == PanelState.Task.RUNNING, now);
+            if (Settings.particles && !Theme.hologram()) {
+                GuiParticles.tickRender(g, 0, 0, VW, VH, PanelState.task == PanelState.Task.RUNNING, Theme.cyber(), now);
+            } else {
+                GuiParticles.clear();
             }
             drawToast(g, now);
         } finally {
@@ -1535,29 +1538,33 @@ public class PanelScreen extends Screen {
         Widget.Toggle deco = new Widget.Toggle(x0, 174, w0, 16, "边角装饰", Settings.decorations);
         deco.onChange = b -> { Settings.decorations = b; Settings.save(); };
         widgets.add(deco);
+        Widget.Toggle taskChat = new Widget.Toggle(x0, 194, w0, 16, "聊天栏任务播报", Settings.taskChat);
+        taskChat.onChange = b -> { Settings.taskChat = b; Settings.save(); };
+        widgets.add(taskChat);
 
-        widgets.add(new Widget.Label(x0, 196, "进度自动刷新（秒，0 = 关）", false));
-        Widget.Slider refresh = new Widget.Slider(x0, 208, 190, 16, 0, 60, Settings.progressRefreshSec, 1);
+        widgets.add(new Widget.Label(x0, 216, "进度自动刷新（秒，0 = 关）", false));
+        Widget.Slider refresh = new Widget.Slider(x0, 228, 190, 16, 0, 60, Settings.progressRefreshSec, 1);
         refresh.onChange = v -> { Settings.progressRefreshSec = v; Settings.save(); };
         widgets.add(refresh);
-        refreshLb = new Widget.Label(x0 + 198, 212, "", false);
+        refreshLb = new Widget.Label(x0 + 198, 232, "", false);
         widgets.add(refreshLb);
 
-        widgets.add(new Widget.Label(x0, 230, "热力图默认窗口（区块）", false));
-        Widget.Slider heatR = new Widget.Slider(x0, 242, 190, 16, 16, 256, Settings.heatmapRadius, 16);
+        widgets.add(new Widget.Label(x0, 250, "热力图默认窗口（区块）", false));
+        Widget.Slider heatR = new Widget.Slider(x0, 262, 190, 16, 16, 256, Settings.heatmapRadius, 16);
         heatR.onChange = v -> { Settings.heatmapRadius = v; Settings.save(); };
         widgets.add(heatR);
-        heatRadiusLb = new Widget.Label(x0 + 198, 246, "", false);
+        heatRadiusLb = new Widget.Label(x0 + 198, 266, "", false);
         widgets.add(heatRadiusLb);
 
-        Widget.Button save = new Widget.Button(x0, 264, 132, 20, "保存设置");
+        Widget.Button save = new Widget.Button(x0, 284, 132, 20, "保存设置");
         save.onPress = () -> { Settings.save(); toast("设置已保存"); };
         widgets.add(save);
-        Widget.Button def = new Widget.Button(x0 + 148, 264, 132, 20, "恢复默认");
+        Widget.Button def = new Widget.Button(x0 + 148, 284, 132, 20, "恢复默认");
         def.stone = true;
         def.onPress = () -> {
             Settings.particles = true;
             Settings.sounds = true;
+            Settings.taskChat = true;
             Settings.decorations = true;
             Settings.panelStyle = PanelStyle.NATURAL;
             Settings.progressRefreshSec = 5;
@@ -1573,7 +1580,7 @@ public class PanelScreen extends Screen {
         };
         widgets.add(def);
 
-        Widget.Button open = new Widget.Button(x0, 292, 280, 20, "打开面板文件夹");
+        Widget.Button open = new Widget.Button(x0, 312, 280, 20, "打开面板文件夹");
         open.iconPath = Icons.FOLDER;
         open.onPress = () -> {
             try {
@@ -1585,9 +1592,10 @@ public class PanelScreen extends Screen {
         };
         widgets.add(open);
 
-        // ---- 关于：作者与开源地址 ----
-        widgets.add(new Widget.Label(28, 336, "作者 BarryAlen777", false));
-        Widget.Button repo = new Widget.Button(150, 330, 158, 18, "打开开源项目");
+        // ---- 关于：和文件夹按钮留出 8 像素间距 ----
+        int aboutY = open.y + open.h + 8;
+        widgets.add(new Widget.Label(x0, aboutY + 6, "作者 BarryAlen777", false));
+        Widget.Button repo = new Widget.Button(150, aboutY, 158, 18, "打开开源项目");
         repo.stone = true;
         repo.onPress = () -> {
             try {
@@ -1683,8 +1691,9 @@ public class PanelScreen extends Screen {
             playPauseBtn.iconPath = running ? Icons.PAUSE : Icons.PLAY;
             if (playPauseHint != null) playPauseHint.text = running ? "暂停" : "继续";
         }
-        // 任务转为“已完成”的那一帧：面板边缘来一次金色爆闪（粒子功能此前没接上，报告 P2-13）
-        if (lastTask != PanelState.Task.DONE && PanelState.task == PanelState.Task.DONE) {
+        // 任务转为“已完成”时，给使用边缘粒子的主题加一次爆闪。
+        if (Settings.particles && !Theme.hologram()
+                && lastTask != PanelState.Task.DONE && PanelState.task == PanelState.Task.DONE) {
             GuiParticles.burst(0, 0, VW, VH);
         }
         lastTask = PanelState.task;

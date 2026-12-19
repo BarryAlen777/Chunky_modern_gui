@@ -140,6 +140,10 @@ public final class ChunkyTasks {
     }
 
     static boolean accept(String text, Collection<String> worlds, long now) {
+        return accept(text, worlds, now, () -> {});
+    }
+
+    static boolean accept(String text, Collection<String> worlds, long now, Runnable onCompletion) {
         tick(now);
         Matcher m = UPDATE.matcher(text);
         if (m.find()) {
@@ -155,7 +159,10 @@ public final class ChunkyTasks {
             long ms = t.find() ? (Long.parseLong(t.group(1)) * 3600 + Long.parseLong(t.group(2)) * 60 + Long.parseLong(t.group(3))) * 1000 : -1;
             Matcher at = CURRENT.matcher(m.group(6));
             Position pos = !done && at.find() ? position(Long.parseLong(at.group(1)), Long.parseLong(at.group(2))) : null;
+            Snapshot before = TASKS.get(world);
             update(world, done, processed, pct, rate, ms, pos, text, now, false);
+            // 只在收到明确的完成回报时播报；重复回报或切换到已完成的维度不补播。
+            if (done && (before == null || before.state != PanelState.Task.DONE)) onCompletion.run();
             return true;
         }
         m = SMITH_START_ZH.matcher(text);

@@ -1,5 +1,5 @@
 plugins { id 'java'; id 'net.minecraftforge.gradle' version '[6.0,6.2)' }
-version = '2.5.0-r68'
+version = '2.5.2-r75'
 group = 'cn.blockforge.generated.chunksmithchunksmithgu'
 base { archivesName = 'Chunky Modern GUI' }
 java.toolchain.languageVersion = JavaLanguageVersion.of(17)

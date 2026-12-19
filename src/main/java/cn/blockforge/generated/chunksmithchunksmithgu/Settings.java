@@ -17,6 +17,8 @@ public final class Settings {
     public static boolean particles = true;
     // 完成提示音
     public static boolean sounds = true;
+    // 在原版聊天栏显示任务的进度、完成和无任务播报
+    public static boolean taskChat = true;
     // 面板打开时自动刷新进度的秒数（0 = 关）
     public static int progressRefreshSec = 5;
     // 热力图默认半窗宽（区块数）
@@ -70,6 +72,7 @@ public final class Settings {
         }
         particles = Boolean.parseBoolean(P.getProperty("particles", "true"));
         sounds = Boolean.parseBoolean(P.getProperty("sounds", "true"));
+        taskChat = Boolean.parseBoolean(P.getProperty("taskChat", "true"));
         try { progressRefreshSec = Integer.parseInt(P.getProperty("refresh", "5")); } catch (NumberFormatException ignored) { }
         try { heatmapRadius = Integer.parseInt(P.getProperty("heatRadius", "128")); } catch (NumberFormatException ignored) { }
         try { uiScalePercent = Integer.parseInt(P.getProperty("uiScale", "100")); } catch (NumberFormatException ignored) { }
@@ -90,6 +93,7 @@ public final class Settings {
             Files.createDirectories(file().getParent());
             P.setProperty("particles", String.valueOf(particles));
             P.setProperty("sounds", String.valueOf(sounds));
+            P.setProperty("taskChat", String.valueOf(taskChat));
             P.setProperty("refresh", String.valueOf(progressRefreshSec));
             P.setProperty("heatRadius", String.valueOf(heatmapRadius));
             P.setProperty("uiScale", String.valueOf(uiScalePercent));

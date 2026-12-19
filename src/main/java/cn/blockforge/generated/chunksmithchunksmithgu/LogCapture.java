@@ -2,7 +2,6 @@ package cn.blockforge.generated.chunksmithchunksmithgu;
 
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.resources.sounds.SimpleSoundInstance;
-import net.minecraft.network.chat.Component;
 import net.minecraft.sounds.SoundEvents;
 import net.minecraftforge.client.event.ClientChatEvent;
 import net.minecraftforge.client.event.ClientChatReceivedEvent;
@@ -49,6 +48,21 @@ public final class LogCapture {
      * （进服提示、别的模组的播报）也当成面板回包。
      */
     private static final long REPLY_WINDOW_MS = 2500;
+
+    // 静音只认两个前置的例行回包，不按关键词或回包时间猜消息来源。
+    private static final Pattern P_CHAT_UPDATE = Pattern.compile(
+            "(?:task (?:running|finished) for .+?[.。]\\s*processed:\\s*[\\d,.]+\\s+chunks"
+            + "|任务(?:运行于世界|结束于)\\s+.+?[.。]\\s*(?:处理了|已处理)\\s*[\\d,.]+\\s*个区块)"
+            + "\\s*\\([\\d.,]+%\\)(?:\\s*[,，].*)?");
+    private static final Pattern P_CHAT_EMPTY = Pattern.compile("(?:no tasks running|没有(?:正在|在)运行的任务)[.。]?");
+    private static final Pattern P_CHAT_THROTTLE = Pattern.compile(
+            "i/o throttle active\\s*[-–—]\\s*concurrency:\\s*\\d+\\s*/\\s*\\d+[.。]?");
+    private static final Pattern P_CHAT_STATE = Pattern.compile(
+            "(?:task (?:paused|continuing|cancelled) for |任务(?:暂停了|暂停于|持续了|取消于)\\s+)\\S+?[.。!！]?");
+    private static final Pattern P_CHAT_START = Pattern.compile(
+            "(?:task started in \\S+ for the .+ region centered at .+ with radius .+"
+            + "|任务开始于模式 \\S+ 以间隔 .+ 以 .+ 的范围进行[.。]"
+            + "|在 \\S+ 中，.+生成任务已开始[.。])");
 
     private static final Pattern P_PCT = Pattern.compile("(\\d{1,3}(?:\\.\\d+)?)\\s*%");
     // EN "Processed: 2623 chunks" / ZH "处理了 2623 个区块"（Chunky 完成行用的就是“处理了”）
@@ -139,37 +153,58 @@ public final class LogCapture {
 
     @SubscribeEvent
     public void onChat(ClientChatReceivedEvent e) {
+        boolean hide = false;
         try {
-            // 只处理系统消息。Forge 1.20.1 里系统消息的 sender 不是 null，而是
-            // Util.NIL_UUID（全 0 UUID）——以前写成 `if (e.getSender() != null) return;`，
-            // 等于把所有系统消息全丢掉：/cs 的进度、完成、取消回包一条都进不来，
-            // 任务页永远“正在生成”、进度/速度是空的，日志里也只剩面板自己发的指令。
-            // 现在用 Forge 提供的 isSystem()：玩家聊天 = false，指令回包 / 系统播报 = true。
+            // 只过滤系统消息，不碰玩家聊天或快捷栏上方的提示。
             if (!e.isSystem()) return;
-            handle(e.getMessage());
+            String text = stripCodes(e.getMessage().getString()).trim();
+            if (text.isEmpty()) return;
+            String lower = text.toLowerCase(Locale.ROOT);
+            String chatTag = lower.startsWith("[chunksmith]") ? "[chunksmith]" : "[chunky]";
+            hide = !Settings.taskChat && !(e instanceof ClientChatReceivedEvent.System system && system.isOverlay())
+                    && isRoutineTaskChat(lower, chatTag);
+
+            // 聊天过滤不依赖命令树识别；面板仍只读取当前前置的任务状态。
+            PrereqStatus.refreshTree();
+            if (!PrereqStatus.identified()) return;
+            String ownTag = PrereqStatus.isChunky() ? "[chunky]" : "[chunksmith]";
+            boolean trimStarted = lower.startsWith(ownTag) && PrereqStatus.usesDimensionIds()
+                    && CommandRunner.consumeChunkyTrimStart(lower);
+            // 清理和生成可能使用相同的启动回包。已跟踪的清理回包必须显示。
+            if (trimStarted) hide = false;
+            handle(text, lower, ownTag, trimStarted);
         } catch (Throwable ignored) { }
+        finally {
+            if (hide) e.setCanceled(true);
+        }
     }
 
-    private void handle(Component comp) {
-        String text = stripCodes(comp.getString()).trim();
-        if (text.isEmpty()) return;
-        String lower = text.toLowerCase(Locale.ROOT);
+    static boolean isRoutineTaskChat(String lower, String tag) {
+        if (!lower.startsWith(tag)) return false;
+        // 自动换行不改变消息内容；也兼容前置真正在回包里放了换行符。
+        String normalized = lower.replaceAll("\\s+", " ");
+        if (isFailureText(normalized) || normalized.contains("confirm")
+                || normalized.contains("确认") || normalized.contains("確認")
+                || normalized.contains("warn") || normalized.contains("警告") || normalized.contains("注意")) return false;
+        String body = normalized.substring(tag.length()).trim();
+        return P_CHAT_UPDATE.matcher(body).matches() || P_CHAT_EMPTY.matcher(body).matches()
+                || P_CHAT_THROTTLE.matcher(body).matches() || P_CHAT_STATE.matcher(body).matches()
+                || P_CHAT_START.matcher(body).matches() || CommandRunner.confirmedSetting(normalized, tag) != null;
+    }
 
-        PrereqStatus.refreshTree();
-        if (!PrereqStatus.identified()) return;
+    private void handle(String text, String lower, String ownTag, boolean trimStarted) {
         boolean fresh = isReplyFresh();
         if (fresh && (lower.startsWith("[chunky]") || lower.startsWith("[chunksmith]")))
             CommandRunner.observeReply(lower);
-        String ownTag = PrereqStatus.isChunky() ? "[chunky]" : "[chunksmith]";
         boolean ownPrefix = lower.startsWith(ownTag);
         if (ownPrefix) {
             CommandRunner.observeStartReply(text, lower, ownTag);
             CommandRunner.observeCancelReply(lower, ownTag);
         }
         if (PrereqStatus.usesDimensionIds()) {
-            if (ownPrefix && !CommandRunner.consumeChunkyTrimStart(lower)) {
+            if (ownPrefix && !trimStarted) {
                 ChunkyTasks.select(PanelState.world);
-                ChunkyTasks.accept(text, PrereqStatus.dimensions());
+                ChunkyTasks.accept(text, PrereqStatus.dimensions(), System.currentTimeMillis(), LogCapture::playCompletionSound);
             }
             if (PrereqStatus.isChunky()) {
                 if (fresh || ownPrefix) {
@@ -266,8 +301,12 @@ public final class LogCapture {
     private static void completeNow() {
         boolean wasRunning = PanelState.task == PanelState.Task.RUNNING;
         PanelState.finishTask();
+        if (wasRunning) playCompletionSound();
+    }
+
+    private static void playCompletionSound() {
         Minecraft mc = Minecraft.getInstance();
-        if (wasRunning && mc.player != null && Settings.sounds) {
+        if (mc.player != null && Settings.sounds) {
             mc.getSoundManager().play(SimpleSoundInstance.forUI(SoundEvents.PLAYER_LEVELUP, 1.4F));
         }
     }
